@@ -1,0 +1,17 @@
+{
+  "qianshi":     {"name": "千莳余响", "length": 60, "key": true},
+  "zengshang":   {"name": "增伤·霖", "length": 12, "key": true},
+  "mianxu":      {"name": "袖剑·免蓄", "length": 5, "key": true},
+  "clock":       {"name": "免蓄冷却", "length": 20},
+  "yishui":      {"name": "易水", "length": 12, "full": 5, "quiet_above": 4},
+  "drop":        {"name": "养心", "length": 10, "full": 6, "hide": true},
+  "flower":      {"name": "凝心", "length": 10, "full": 6, "quiet_above": 3},
+  "hua":         {"name": "浣花", "hide": true},
+  "dropplus":    {"name": "朝雨轻尘", "length": 6},
+  "jar":         {"name": "君臣药冷却", "length": 120, "hide": true},
+  "dancer":      {"name": "醉酒", "length": 30},
+  "xue":         {"name": "梨雪", "length": 5, "hide": true},
+  "threedrops":  {"name": "起势", "length": 5, "hide": true},
+  "brokenarmor": {"name": "碎甲", "length": 7},
+  "dice":        {"name": "错误骰子", "timeless": true}
+}

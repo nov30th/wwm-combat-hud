@@ -1,0 +1,295 @@
+"""Getting pictures of the game: from its window, or from the whole screen it is on.
+
+Only public Windows capture is used. The game process is never opened: its
+window is found by matching process ids from a system-wide process list.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+import time
+from ctypes import wintypes as w
+from dataclasses import dataclass
+from typing import Callable
+
+import cv2
+import numpy as np
+
+from .layout import REF_H, REGIONS
+
+GAME_EXES = ("yysls.exe", "wwm.exe")
+INTERVAL_MS = 33
+Rect = tuple[int, int, int, int]            # left, top, width, height in screen pixels
+
+_user = ctypes.WinDLL("user32", use_last_error=True)
+_user.GetForegroundWindow.restype = w.HWND
+_kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
+
+
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ProcessID", w.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", w.DWORD), ("cntThreads", w.DWORD),
+        ("th32ParentProcessID", w.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", w.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [("cbSize", w.DWORD), ("rcMonitor", w.RECT), ("rcWork", w.RECT), ("dwFlags", w.DWORD)]
+
+
+def _game_pids() -> set[int]:
+    snapshot = _kernel.CreateToolhelp32Snapshot(0x2, 0)
+    entry = _ProcessEntry()
+    entry.dwSize = ctypes.sizeof(entry)
+    pids: set[int] = set()
+    ok = _kernel.Process32FirstW(w.HANDLE(snapshot), ctypes.byref(entry))
+    while ok:
+        if entry.szExeFile.lower() in GAME_EXES:
+            pids.add(int(entry.th32ProcessID))
+        ok = _kernel.Process32NextW(w.HANDLE(snapshot), ctypes.byref(entry))
+    _kernel.CloseHandle(w.HANDLE(snapshot))
+    return pids
+
+
+def client_rect(hwnd: int) -> Rect | None:
+    """The picture area of a window in screen pixels, without its title bar."""
+    rect, origin = w.RECT(), w.POINT(0, 0)
+    if not _user.IsWindow(hwnd) or _user.IsIconic(hwnd) or not _user.GetClientRect(hwnd, ctypes.byref(rect)):
+        return None
+    _user.ClientToScreen(hwnd, ctypes.byref(origin))
+    size = rect.right - rect.left, rect.bottom - rect.top
+    return (origin.x, origin.y, *size) if min(size) > 400 else None
+
+
+def find_game() -> int | None:
+    """The game's main window: the largest visible one that belongs to the client."""
+    pids = _game_pids()
+    if not pids:
+        return None
+    best: tuple[int, int] | None = None
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, w.HWND, w.LPARAM)
+    def visit(hwnd: int, _: int) -> bool:
+        nonlocal best
+        pid = w.DWORD()
+        _user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and _user.IsWindowVisible(hwnd):
+            rect = client_rect(hwnd)
+            if rect and rect[2] >= 1000 and (best is None or rect[2] * rect[3] > best[0]):
+                best = rect[2] * rect[3], int(hwnd)
+        return True
+
+    _user.EnumWindows(visit, 0)
+    return best[1] if best else None
+
+
+def covered(hwnd: int | None, area: Rect) -> bool:
+    """Is another program's window in front, over the middle of the game?"""
+    front = _user.GetForegroundWindow()
+    if not hwnd or not front or front == hwnd:
+        return False
+    pids = w.DWORD(), w.DWORD()
+    _user.GetWindowThreadProcessId(front, ctypes.byref(pids[0]))
+    _user.GetWindowThreadProcessId(hwnd, ctypes.byref(pids[1]))
+    if pids[0].value in (pids[1].value, _kernel.GetCurrentProcessId()):
+        return False
+    r = w.RECT()
+    _user.GetWindowRect(front, ctypes.byref(r))
+    cx, cy = area[0] + area[2] // 2, area[1] + area[3] // 2
+    return r.left <= cx < r.right and r.top <= cy < r.bottom
+
+
+def monitors() -> list[Rect]:
+    """Monitors in the order the capture library numbers them (1, 2, ...)."""
+    out: list[Rect] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, w.HMONITOR, w.HDC, ctypes.POINTER(w.RECT), w.LPARAM)
+    def visit(handle: int, _dc: int, _rect: object, _data: int) -> bool:
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        _user.GetMonitorInfoW(w.HMONITOR(handle), ctypes.byref(info))
+        r = info.rcMonitor
+        out.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        return True
+
+    _user.EnumDisplayMonitors(None, None, visit, 0)
+    return out
+
+
+def monitor_of(rect: Rect) -> int:
+    cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+    for i, (x, y, width, height) in enumerate(monitors()):
+        if x <= cx < x + width and y <= cy < y + height:
+            return i
+    return 0
+
+
+def cut_regions(frame: np.ndarray, area: Rect, wanted: set[str] | None = None) -> dict[str, np.ndarray]:
+    """Copy the HUD regions out of a frame. `area` is where the game picture sits inside the frame."""
+    ox, oy, width, height = area
+    out: dict[str, np.ndarray] = {}
+    for name, region in REGIONS.items():
+        if wanted is not None and name not in wanted:
+            continue
+        x, y, rw, rh = region.on(width, height)
+        x, y = x + ox, y + oy
+        if x < 0 or y < 0 or x + rw > frame.shape[1] or y + rh > frame.shape[0]:
+            continue
+        part = frame[y : y + rh, x : x + rw, :3]
+        if (rw, rh) != (region.w, region.h):
+            grow = height < REF_H
+            part = cv2.resize(part, (region.w, region.h), interpolation=cv2.INTER_CUBIC if grow else cv2.INTER_AREA)
+        out[name] = np.array(part, order="C", copy=True)
+    return out
+
+
+@dataclass
+class Shot:
+    t: float
+    regions: dict[str, np.ndarray]
+
+
+class Capture:
+    """Keeps the newest shot. Falls back from the window to its monitor when the window gives no picture."""
+
+    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print):
+        self.on_shot = on_shot
+        self.whole_screen = whole_screen
+        self.log = log
+        self.area: Rect | None = None        # the game picture on the screen
+        self.mode = "waiting"
+        self.frames = 0
+        self._control = None
+        self._hwnd: int | None = None
+        self._last_frame = 0.0
+        self._last_bright = 0.0
+        self._started = 0.0
+        self._count = 0
+        self._window_failed: set[int] = set()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._watch, name="capture-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._end_session()
+
+    @property
+    def in_view(self) -> bool:
+        """False while the player has another window over the game."""
+        return self.whole_screen or self.area is None or not covered(self._hwnd, self.area)
+
+    def restart(self, whole_screen: bool) -> None:
+        self.whole_screen = whole_screen
+        self._window_failed.clear()
+        self._end_session()
+
+    # ---- session handling ------------------------------------------------------------------------
+
+    def _watch(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._tick()
+            except Exception as error:  # noqa: BLE001 - keep watching, the game may just be starting
+                self.log(f"capture error: {type(error).__name__}: {error}")
+                self._end_session()
+                self._stop.wait(2.0)
+            self._stop.wait(0.5)
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        if self.whole_screen:
+            index = monitor_of(client_rect(self._hwnd) or (0, 0, 10, 10)) if self._hwnd else 0
+            self.area = monitors()[index]
+            if self._control is None:
+                self._begin(None, index)
+            return
+        hwnd = find_game()
+        rect = client_rect(hwnd) if hwnd else None
+        if hwnd is None or rect is None:
+            if self._control is not None:
+                self.log("game window gone")
+                self._end_session()
+            self.area, self.mode = None, "waiting"
+            return
+        if hwnd != self._hwnd:
+            self._end_session()
+            self._hwnd = hwnd
+        self.area = rect
+        if self._control is None:
+            if hwnd in self._window_failed:
+                self._begin(None, monitor_of(rect))
+            else:
+                try:
+                    self._begin(hwnd, None)
+                except Exception as error:  # noqa: BLE001 - for example a game running as administrator
+                    self.log(f"window capture refused ({error}), using the whole monitor")
+                    self._window_failed.add(hwnd)
+        elif self.mode == "window" and now - self._started > 3 and now - self._last_bright > 3:
+            self.log("window capture gives no picture, switching to the whole monitor")
+            self._window_failed.add(hwnd)
+            self._end_session()
+
+    def _begin(self, hwnd: int | None, monitor: int | None) -> None:
+        from windows_capture import WindowsCapture
+
+        session = WindowsCapture(
+            cursor_capture=False,
+            draw_border=False,
+            minimum_update_interval=INTERVAL_MS,
+            monitor_index=None if hwnd else (monitor or 0) + 1,
+            window_hwnd=hwnd,
+        )
+        self.mode = "window" if hwnd else "monitor"
+        self._started = self._last_frame = time.monotonic()
+        self._last_bright = self._started
+
+        @session.event
+        def on_frame_arrived(frame, control) -> None:  # noqa: ANN001
+            self._frame(frame.frame_buffer, hwnd, monitor)
+
+        @session.event
+        def on_closed() -> None:
+            self._control = None
+
+        with self._lock:
+            self._control = session.start_free_threaded()
+        self.log(f"capturing the {'game window' if hwnd else f'monitor {(monitor or 0) + 1}'}, picture area {self.area}")
+
+    def _end_session(self) -> None:
+        with self._lock:
+            control, self._control = self._control, None
+        if control is not None:
+            try:
+                control.stop()
+            except Exception as error:  # noqa: BLE001
+                self.log(f"capture stop: {error}")
+
+    def _frame(self, buffer: np.ndarray, hwnd: int | None, monitor: int | None) -> None:
+        now = time.monotonic()
+        # the library treats the interval as a hint; at 240 Hz it may still deliver more
+        if now - self._last_frame < INTERVAL_MS / 1000 * 0.8 or self.area is None:
+            return
+        self._last_frame = now
+        x, y, width, height = self.area
+        if hwnd:
+            # borderless: the frame is the picture. With a title bar the picture is the lower part.
+            extra_w, extra_h = buffer.shape[1] - width, buffer.shape[0] - height
+            area = (max(0, extra_w // 2), max(0, extra_h - max(0, extra_w // 2)), width, height)
+        else:
+            mx, my, _, _ = monitors()[monitor or 0]
+            area = (x - mx, y - my, width, height)
+        self._count += 1
+        wanted = {"skills", "prompt"} | ({"buffs", "party"} if self._count % 2 else {"boss"})
+        shot = Shot(now, cut_regions(buffer, area, wanted))
+        if any(int(r[::16, ::16].max()) > 24 for r in shot.regions.values()):
+            self._last_bright = now
+        self.frames += 1
+        self.on_shot(shot)

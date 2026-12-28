@@ -1,0 +1,76 @@
+"""HUD geometry, measured on 3840x2160 frames and scaled to other sizes.
+
+The game anchors its HUD to screen edges and scales it with the height, so a
+region is stored with its anchor and converted per frame size.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+REF_W, REF_H = 3840, 2160
+
+
+@dataclass(frozen=True)
+class Region:
+    """A rectangle in 4K reference pixels. `ax` is the horizontal anchor (0 left, .5 centre, 1 right)."""
+
+    x: int
+    y: int
+    w: int
+    h: int
+    ax: float
+    ay: float
+
+    def on(self, width: int, height: int) -> tuple[int, int, int, int]:
+        s = height / REF_H
+        x = width * self.ax + (self.x - REF_W * self.ax) * s
+        y = height * self.ay + (self.y - REF_H * self.ay) * s
+        return round(x), round(y), round(self.w * s), round(self.h * s)
+
+
+# Every region the reader looks at. Nothing outside these is ever copied.
+SKILLS = Region(2740, 1380, 1040, 740, 1.0, 1.0)
+BUFFS = Region(1440, 1760, 960, 300, 0.5, 1.0)
+PROMPT = Region(1400, 280, 1040, 320, 0.5, 0.0)
+BOSS = Region(1100, 0, 1840, 300, 0.5, 0.0)
+PARTY = Region(160, 1320, 760, 700, 0.0, 1.0)
+
+REGIONS: dict[str, Region] = {
+    "skills": SKILLS,
+    "buffs": BUFFS,
+    "prompt": PROMPT,
+    "boss": BOSS,
+    "party": PARTY,
+}
+
+# Slot centres inside SKILLS.
+SLOTS: dict[str, tuple[int, int]] = {
+    "Q": (356, 463),
+    "E": (471, 346),
+    "Z": (586, 463),
+    "TAB": (471, 577),
+    "1": (619, 188),
+    "2": (732, 72),
+    "3": (848, 188),
+    "4": (732, 303),
+}
+# The dungeon's own ability sometimes shows left of the cluster, outside SKILLS on x.
+DEW_X = (756, 790, 823, 857, 891)
+DEW_Y = 546
+PAGE_DOTS = ((959, 173), (959, 199))
+WHEEL_BARS = ((964, 460), (964, 595))
+RING = (732, 188)
+
+# Buff row inside BUFFS: icons sit on a lattice centred on the screen.
+BUFF_CENTRE_X = 479.6
+BUFF_HALF_PITCH = 34.35
+BUFF_PIVOT_Y = 137.0
+
+# Prompt line inside PROMPT.
+LINE_CX, LINE_Y = 519, 140
+LINE_HALF = 430
+
+# Party rows inside PARTY.
+PARTY_ROW_Y = (173, 288, 403, 518, 634)
+PARTY_BAR_X = (136, 650)

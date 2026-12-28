@@ -1,0 +1,122 @@
+"""The readers on real frames of a fight. Expected values were read off the frames by eye."""
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from wwmhud.reader import HudReader
+from wwmhud.vision.buffs import shape_of
+from wwmhud.vision.slots import drawing_of
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "fixtures"
+
+
+@pytest.fixture(scope="module")
+def reader() -> HudReader:
+    return HudReader(ROOT / "assets")
+
+
+def frame(name: str) -> np.ndarray:
+    return cv2.imread(str(FIXTURES / f"{name}.png"))
+
+
+def test_cooldown_numbers(reader):
+    s = reader.slots.read(frame("skills_fan_q7_flute24"))
+    assert s.visible
+    assert (s.slots["Q"].state, s.slots["Q"].number.value) == ("cooldown", 7)
+    assert (s.slots["4"].state, s.slots["4"].number.value) == ("cooldown", 24)
+    assert s.slots["E"].state == s.slots["1"].state == s.slots["3"].state == "ready"
+    assert s.page == 0
+    assert s.dew == pytest.approx(5, abs=0.1)
+
+
+def test_the_two_weapons_are_told_apart(reader):
+    fan, umbrella = (reader.slots.read(frame(n)) for n in ("skills_fan_q7_flute24", "skills_umbrella_q28"))
+    assert umbrella.slots["Q"].number.value == 28
+    assert float(fan.hand @ umbrella.hand) < 0.8
+    assert float(fan.hand @ reader.slots.read(frame("skills_fan_ready")).hand) > 0.95
+    icon = cv2.imread(str(ROOT / "assets/skills/tab_to_umbrella.png"))
+    assert float(drawing_of(icon) @ fan.hand) > 0.9
+
+
+def test_hidden_hud_reads_as_hidden(reader):
+    assert not reader.slots.read(frame("skills_hidden")).visible
+
+
+def named(reader, name):
+    icons = {p.stem: shape_of(cv2.imread(str(p))) for p in (ROOT / "assets/buffs").glob("*.png")}
+    out = {}
+    for b in reader.buffs.read(frame(name)):
+        best = max(icons, key=lambda k: float(icons[k] @ b.shape))
+        assert float(icons[best] @ b.shape) > 0.85
+        out[best] = b
+    return out
+
+
+def test_buff_row(reader):
+    b = named(reader, "buffs_eight")
+    assert list(b) == ["yishui", "hua", "zengshang", "qianshi", "drop", "flower", "mianxu", "clock"]
+    assert (b["yishui"].stacks, b["drop"].stacks, b["flower"].stacks) == (5, 6, 6)
+    # 增伤·霖 started at 209.3 s and lasts 12 s; this frame is from 216.0 s
+    assert b["zengshang"].left * 12 == pytest.approx(5.3, abs=0.3)
+    assert b["clock"].left * 20 == pytest.approx(19.2, abs=0.4)
+    assert b["clock"].plate == "red"
+
+
+def test_long_buff(reader):
+    b = named(reader, "buffs_long")
+    assert b["qianshi"].left * 60 == pytest.approx(24, abs=1.5)      # started at 260.0 s, frame from 296.0 s
+    assert "dice" in b
+
+
+def test_boss_prompt(reader):
+    red, gold, burning = (reader.prompt.read(frame(n)) for n in ("prompt_red", "prompt_gold", "prompt_burning"))
+    assert (red.colour, gold.colour, burning.colour) == ("red", "gold", "red")
+    assert red.reach == pytest.approx(0.56, abs=0.03)
+    assert gold.reach == pytest.approx(0.38, abs=0.03)
+    assert burning.burning and not red.burning and not gold.burning
+    assert reader.prompt.read(frame("prompt_none")) is None
+
+
+def test_boss_bars(reader):
+    full, empty, roped = (reader.boss.read(frame(n)) for n in ("boss_full", "boss_exhausted", "boss_roped"))
+    assert full.stamina > 0.85 and not full.exhausted
+    assert empty.exhausted and empty.stamina == 0
+    assert roped is None or not roped.exhausted
+
+
+def test_party(reader):
+    marked = reader.party.read(frame("party_marked5"))
+    assert [m.marked for m in marked] == [False, False, False, False, True]
+    assert [round(m.health, 1) for m in marked] == [1.0, 0.7, 0.9, 0.7, 0.7]
+    # a red floor behind the list is not a mark
+    assert not any(m.marked for m in reader.party.read(frame("party_red_floor")))
+    assert sum(m.health < 0.3 for m in reader.party.read(frame("party_low"))) == 4
+
+
+def test_no_picture_can_break_the_readers(reader):
+    """Spells, flashes, menus, loading screens: a reader may find nothing, but it must never fail."""
+    names = {"skills": "skills_fan_q7_flute24", "buffs": "buffs_eight", "prompt": "prompt_red", "boss": "boss_exhausted", "party": "party_marked5"}
+    rng = np.random.default_rng(5)
+    for round_ in range(60):
+        regions = {}
+        for region, name in names.items():
+            f = frame(name)
+            h, w = f.shape[:2]
+            kind = round_ % 6
+            if kind == 0:
+                f = rng.integers(0, 256, f.shape, np.uint8)
+            elif kind == 1:
+                f = np.full_like(f, rng.integers(0, 256, 3, np.uint8))
+            else:                                    # real frame with coloured blobs thrown over it
+                for _ in range(rng.integers(1, 14)):
+                    centre = int(rng.integers(0, w)), int(rng.integers(0, h))
+                    colour = tuple(int(c) for c in rng.integers(0, 256, 3))
+                    cv2.circle(f, centre, int(rng.integers(5, 160)), colour, -1)
+                if kind == 5:
+                    f = cv2.convertScaleAbs(f, alpha=float(rng.uniform(0.2, 3)), beta=float(rng.uniform(-60, 90)))
+            regions[region] = f
+        reader.read(regions, float(round_))

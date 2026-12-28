@@ -1,0 +1,151 @@
+"""Timing rules on made-up readings, where the right answer is known exactly."""
+
+import numpy as np
+import pytest
+
+from wwmhud.timers import BannerTracker, BuffTimer, SkillTimer
+from wwmhud.vision.buffs import BuffReading
+from wwmhud.vision.digits import Number
+from wwmhud.vision.prompt import PromptReading
+from wwmhud.vision.slots import SlotReading
+
+A, B = np.eye(400)[0], np.eye(400)[1]
+
+
+def shown(end: float, t: float) -> SlotReading:
+    left = end - t
+    n = Number(float(int(left)), False) if left >= 1 else Number(int(left * 10) / 10, True)
+    return SlotReading("cooldown", n)
+
+
+def ready(drawing=A) -> SlotReading:
+    return SlotReading("ready", None, drawing, np.zeros((120, 120, 3), np.uint8))
+
+
+def test_cooldown_is_exact_after_the_number_changes_once():
+    k, t = SkillTimer(), 100.0
+    for i in range(30):
+        k.update(shown(117.35, t + i * 0.05), t + i * 0.05)
+    now = t + 29 * 0.05
+    assert k.status(now) == ("cooldown", pytest.approx(117.35 - now, abs=0.12))
+
+
+def test_cast_teaches_the_full_cooldown_and_it_runs_on_while_hidden():
+    k = SkillTimer()
+    k.update(ready(), 10.0)
+    k.update(shown(30.05, 10.1), 10.1)
+    assert k.total == 20
+    assert k.status(25.0)[0] == "cooldown"          # other weapon in hand, nothing seen since
+    assert k.status(25.0)[1] == pytest.approx(5.05, abs=0.15)
+    assert k.status(30.5)[0] == "ready"
+
+
+def test_second_stage_is_not_mistaken_for_ready():
+    k = SkillTimer()
+    for i in range(6):
+        k.update(ready(A), 5.0 + i * 0.05)
+    k.update(shown(25.4, 5.5), 5.5)
+    k.update(ready(B), 6.0)                          # lit, drawn differently, 19 s still to go
+    assert k.status(6.0)[0] == "again"
+    k.update(shown(25.4, 7.0), 7.0)
+    assert k.status(7.0) == ("cooldown", pytest.approx(18.4, abs=0.3))
+
+
+def test_a_dark_moment_is_not_out_of_resource():
+    k = SkillTimer()
+    k.update(ready(), 1.0)
+    k.update(SlotReading("blocked"), 1.1)
+    assert k.status(1.2)[0] == "ready"
+    k.update(SlotReading("blocked"), 1.8)
+    assert k.status(1.8)[0] == "blocked"
+
+
+def buff(left: float) -> BuffReading:
+    return BuffReading(A, left, 0.01, None, "blue", 0, np.zeros((74, 50, 3), np.uint8))
+
+
+def test_unknown_buff_length_is_measured():
+    k = BuffTimer("new1", None)
+    for i in range(60):
+        k.update(buff(1 - i * 0.1 / 15), i * 0.1)
+    assert k.length == 15
+    assert k.remaining(5.9) == pytest.approx(9.1, abs=0.2)
+
+
+def test_refreshed_buff_starts_over():
+    k = BuffTimer("x", 12)
+    for i in range(50):
+        k.update(buff(1 - i * 0.1 / 12), i * 0.1)
+    k.update(buff(1.0), 5.0)
+    assert k.remaining(5.0) == pytest.approx(12, abs=0.1)
+
+
+def words(seed: int) -> np.ndarray:
+    picture = np.zeros((70, 940, 3), np.uint8)
+    picture[15:55][:, np.random.default_rng(seed).random(940) > 0.6] = 255
+    return picture
+
+
+def banner(reach: float, text: int, burning: bool = False) -> PromptReading:
+    return PromptReading("red", reach, burning, words(text), words(text))
+
+
+@pytest.mark.parametrize("length", [2.5, 5.0, 15.0])
+def test_countdown_follows_the_line_whatever_its_speed(length):
+    k = BannerTracker()
+    for i in range(24):
+        t = i * 0.05
+        k.update(banner(0.02 + t / length, 1), t)
+    phase, left = k.current.status(1.15)
+    assert phase == "windup"
+    assert left == pytest.approx(length * 0.98 - 1.15, abs=0.15 + length * 0.02)
+
+
+def test_countdown_follows_a_change_of_speed():
+    k, reach = BannerTracker(), 0.02
+    for i in range(80):
+        reach += 0.05 / (10 if i < 40 else 4)
+        k.update(banner(reach, 1), i * 0.05)
+    assert k.current.status(79 * 0.05)[1] == pytest.approx((1 - reach) * 4, abs=0.2)
+
+
+def test_a_prompt_that_vanishes_takes_its_countdown_with_it():
+    k = BannerTracker()
+    for i in range(20):
+        k.update(banner(0.1 + i * 0.01, 1), i * 0.05)
+    for i in range(20, 32):
+        k.update(None, i * 0.05)
+    assert k.current is None
+
+
+def test_a_prompt_pushed_away_keeps_counting_small():
+    k = BannerTracker()
+    for i in range(60):
+        k.update(banner(0.02 + i * 0.05 / 10, 1), i * 0.05)
+    for i in range(60, 70):
+        k.update(banner(0.02 + (i - 60) * 0.05 / 4, 2), i * 0.05)
+    rest = k.leftover(3.5)
+    assert rest is not None and rest.full_at == pytest.approx(9.8, abs=0.3)
+    assert k.current is not rest
+
+
+def test_line_that_burns_and_shrinks_is_the_attack_itself():
+    k = BannerTracker()
+    for i in range(40):
+        k.update(banner(min(1, 0.02 + i * 0.05 / 2), 1), i * 0.05)
+    for i in range(20):
+        k.update(banner(1 - i * 0.05 / 2, 1, True), 2.0 + i * 0.05)
+    phase, left = k.current.status(2.95)
+    assert phase == "strike" and left == pytest.approx(1.05, abs=0.2)
+
+
+def test_the_next_prompt_may_have_almost_the_same_words():
+    k = BannerTracker()
+    first, second = words(1), words(1)
+    second[15:55, 300:360] = 0                       # one word differs
+    for i in range(60):
+        k.update(PromptReading("red", 0.02 + i * 0.05 / 5, False, first, first), i * 0.05)
+    for i in range(60, 90):
+        k.update(PromptReading("red", 0.02 + (i - 60) * 0.05 / 4, False, second, second), i * 0.05)
+    assert k.current.id == 2
+    assert k.current.status(89 * 0.05)[1] == pytest.approx(4 * 0.98 - 29 * 0.05, abs=0.2)

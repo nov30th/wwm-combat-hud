@@ -1,0 +1,561 @@
+"""The state of the fight, and what deserves the player's attention right now."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .prompts import Meaning, PromptBook
+from .reader import HudReading
+from .timers import Banner, BannerTracker, BuffTimer, SkillTimer
+from .vision.buffs import shape_of
+from .vision.slots import MYSTIC_SLOTS, SkillsReading, drawing_of
+
+LOW, HURT = 0.30, 0.55
+
+
+@dataclass
+class Cell:
+    key: str
+    group: str                          # "hand0", "hand1" or "mystic"
+    state: str                          # ready, cooldown, again, blocked, unknown
+    left: float = 0.0
+    total: float | None = None
+    picture: np.ndarray | None = None
+    held: bool = True
+    good: bool = False                  # now is a good moment: drawn as a glow on top of the state
+    effect: float | None = None         # seconds left of the buff this skill gives, whoever cast it
+    popped_at: float | None = None      # when the cooldown finished
+
+
+@dataclass
+class Chip:
+    key: str
+    name: str
+    picture: np.ndarray | None
+    left: float | None
+    stacks: int | None
+    plate: str
+    important: bool
+
+
+@dataclass
+class Alert:
+    call: str
+    text: str
+    kind: str
+    phase: str                          # windup, strike, now, soon
+    left: float | None = None
+    span: float | None = None
+    since: float = 0.0
+
+
+@dataclass
+class Row:
+    number: int
+    health: float
+    marked_for: float | None
+    down: bool
+    me: bool
+    name: np.ndarray | None
+
+
+@dataclass
+class Scene:
+    t: float
+    visible: bool = False
+    cells: list[Cell] = field(default_factory=list)
+    chips: list[Chip] = field(default_factory=list)
+    alert: Alert | None = None
+    side: list[str] = field(default_factory=list)       # small lines under the alert
+    party: list[Row] = field(default_factory=list)
+    dew: float | None = None
+    stamina: float | None = None
+    exhausted_for: float | None = None
+
+
+class _Hand:
+    def __init__(self, look: np.ndarray):
+        self.look = look
+        self.skills = {name: SkillTimer() for name in ("Q", "E")}
+        self.last_held = -1e9
+        self.role = ""
+
+
+class _Member:
+    def __init__(self) -> None:
+        self.health = 1.0
+        self.marked_since: float | None = None
+        self.mark_seen = -1e9
+        self.announced = False
+        self.down_since: float | None = None
+        self.low_since: float | None = None
+        self.me = False
+        self.name: np.ndarray | None = None
+
+
+class Tracker:
+    def __init__(self, assets: Path, store: Path | None = None):
+        self.store = store
+        self.buff_info: dict[str, dict] = json.loads((assets / "buffs.json").read_text(encoding="utf-8"))
+        ids = [i for i in self.buff_info if (assets / "buffs" / f"{i}.png").exists()]
+        self.icon_ids = ids
+        self.icon_shapes = [shape_of(_load(assets / "buffs" / f"{i}.png")) for i in ids]
+        self.book = PromptBook(assets / "prompts.json")
+        self.healer_looks = {
+            role: drawing_of(_load(assets / "skills" / f"{file}.png"))
+            for role, file in (("fan", "tab_to_umbrella"), ("umbrella", "tab_to_fan"))
+        }
+        # shown until the real icon has been seen once
+        self.first_pictures = {
+            role: {key: _load(assets / "skills" / f"{file}.png") for key, file in files.items()}
+            for role, files in (("fan", {"Q": "fan_q", "E": "fan_e"}), ("umbrella", {"Q": "umbrella_q", "E": "umbrella_e_off"}))
+        }
+        self.hands: list[_Hand] = []
+        self.held: _Hand | None = None
+        self._new_hand: list[np.ndarray] = []
+        self._hand_since = -1e9
+        self.mystic: dict[tuple[int, str], SkillTimer] = {}
+        self.page = 0
+        self.buffs: dict[str, BuffTimer] = {}
+        self.buffs_seen_at = -1e9
+        self.banners = BannerTracker()
+        # wind-ups measured on recordings; the live line still corrects them within half a second
+        self.banners.memory.update({k: float(v["windup"]) for k, v in self.book.known.items() if "windup" in v})
+        self.meanings: dict[int, Meaning] = {}
+        self.members: list[_Member] = []
+        self.party_seen = -1e9
+        self.dew: float | None = None
+        self.stamina: float | None = None
+        self.exhausted_since: float | None = None
+        self._recovered = 0
+        self._glow = 0
+        self.boss_seen = -1e9
+        self.hud_seen = -1e9
+        self.umbrella_missing_since: float | None = None
+        self._nagged = 0
+        self._low_before = 0
+        self._out_now, self._out_changed = False, -1e9
+        self._break_id: float | None = None
+        self._had_in_hand = self._break_done = False
+        self.sounds: deque[tuple[float, str]] = deque()
+        self._said: dict[str, float] = {}
+        self._beeped: set[int] = set()
+        self.unknown_icons: list[tuple[str, np.ndarray]] = []
+        self._load_memory()
+
+    # ---- small memory between sessions: buff lengths and prompt wind-ups -------------------------
+
+    def _load_memory(self) -> None:
+        if not self.store or not (self.store / "learned.json").exists():
+            return
+        try:
+            data = json.loads((self.store / "learned.json").read_text(encoding="utf-8"))
+            self.banners.memory.update({str(k): float(v) for k, v in data.get("windups", {}).items()})
+            for key, entry in data.get("icons", {}).items():
+                picture = self.store / "icons" / f"{key}.png"
+                if picture.exists():
+                    self.icon_ids.append(key)
+                    self.icon_shapes.append(shape_of(_load(picture)))
+                    self.buff_info.setdefault(key, {"name": entry.get("name", ""), "length": entry.get("length")})
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def save_memory(self) -> None:
+        if not self.store:
+            return
+        (self.store / "icons").mkdir(parents=True, exist_ok=True)
+        icons = {}
+        for key in self.icon_ids:
+            if not key.startswith("new"):
+                continue
+            timer = self.buffs.get(key)
+            info = self.buff_info.get(key, {})
+            if timer is not None and timer.picture is not None:
+                ok, data = cv2.imencode(".png", timer.picture)
+                if ok:
+                    (self.store / "icons" / f"{key}.png").write_bytes(data.tobytes())
+            length = timer.length if timer is not None and timer.known_length else info.get("length")
+            icons[key] = {"name": info.get("name", ""), "length": length}
+        data = {"windups": {k: round(v, 2) for k, v in self.banners.memory.items()}, "icons": icons}
+        (self.store / "learned.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    # ---- input -----------------------------------------------------------------------------------
+
+    def update(self, r: HudReading) -> Banner | None:
+        """Feed one reading. Returns a new boss banner whose text should be recognised."""
+        fresh = None
+        if r.skills is not None:
+            self._skills(r.skills, r.t)
+        if r.buffs is not None:
+            self._buffs(r.buffs, r.t)
+        if r.boss_read:
+            self._boss(r.boss, r.t)
+        if r.party is not None:
+            self._party(r.party, r.t)
+        if r.prompt_read:
+            fresh = self.banners.update(r.prompt, r.t)
+        self._voice(r.t)
+        return fresh
+
+    def set_text(self, banner: Banner, title: str, text: str, score: float, t: float) -> None:
+        meaning = self.book.explain(title, text, score)
+        banner.title, banner.text = title.strip("·. "), meaning.text
+        if self.banners.rejoin(banner):
+            joined = self.banners.current
+            if joined is None or joined.id in self.meanings:
+                return
+            banner = joined                          # the first half never got its words
+            banner.title, banner.text = title.strip("·. "), meaning.text
+        self.banners.recall(banner)
+        self.meanings[banner.id] = meaning
+        phase, left = banner.status(t)
+        useful = t - banner.started < 2.0 or (phase == "windup" and left is not None and left > 1.0)
+        if meaning.say and useful:
+            self._say(meaning.say, t, gap=0.0)
+
+    def _skills(self, s: SkillsReading, t: float) -> None:
+        if not s.visible or s.hand is None:
+            return
+        self.hud_seen = t
+        if s.dew is not None:
+            self.dew = s.dew
+        hand = max(self.hands, key=lambda h: float(h.look @ s.hand), default=None)
+        if hand is None or float(hand.look @ s.hand) < 0.88:
+            self._new_hand.append(s.hand)
+            steady = len(self._new_hand) >= 5 and float(self._new_hand[-1] @ self._new_hand[-4]) > 0.97
+            if not steady:
+                return
+            hand = _Hand(s.hand)
+            for role, look in self.healer_looks.items():
+                if float(look @ s.hand) > 0.85:
+                    hand.role = role
+                    for key, picture in self.first_pictures[role].items():
+                        hand.skills[key].picture = picture
+            self.hands.append(hand)
+            if len(self.hands) > 2:
+                self.hands.remove(min(self.hands[:-1], key=lambda h: h.last_held))
+        self._new_hand.clear()
+        if hand is not self.held:
+            self.held, self._hand_since = hand, t
+        hand.last_held = t
+        if t - self._hand_since >= 0.15:
+            for name, timer in hand.skills.items():
+                if name in s.slots:
+                    timer.update(s.slots[name], t)
+        if s.page is not None:
+            self.page = s.page
+        for name in MYSTIC_SLOTS:
+            if name in s.slots:
+                self.mystic.setdefault((self.page, name), SkillTimer()).update(s.slots[name], t)
+
+    def _buffs(self, readings: list, t: float) -> None:
+        if readings:
+            self.buffs_seen_at = t
+        for r in readings:
+            scores = np.array([shape @ r.shape for shape in self.icon_shapes])
+            best = int(scores.argmax()) if len(scores) else -1
+            if best < 0 or scores[best] < 0.80:
+                if r.mismatch > 0.05 or (best >= 0 and scores[best] > 0.62):
+                    continue                        # covered or fading, not a new icon
+                self.unknown_icons.append((str(t), r.shape))
+                twins = [1 for _, shape in self.unknown_icons[-40:] if float(shape @ r.shape) > 0.93]
+                if len(twins) < 8:
+                    continue
+                key = f"new{len([i for i in self.icon_ids if i.startswith('new')]) + 1}"
+                self.icon_ids.append(key)
+                self.icon_shapes.append(r.shape)
+                self.buff_info[key] = {"name": ""}
+                best = len(self.icon_ids) - 1
+            key = self.icon_ids[best]
+            info = self.buff_info.get(key, {})
+            timer = self.buffs.get(key)
+            if timer is None:
+                timer = self.buffs[key] = BuffTimer(key, info.get("length"))
+            timer.update(r, t)
+
+    def _active(self, key: str, t: float) -> BuffTimer | None:
+        timer = self.buffs.get(key)
+        if timer is None:
+            return None
+        if self.buffs_seen_at - timer.last_seen > 0.35:
+            return None                              # the row is there and the icon is not
+        left = timer.remaining(t)
+        if t - self.buffs_seen_at > 0.5 and (left is None or left <= 0):
+            return None                              # row hidden: trust the clock only
+        return timer if t - timer.last_seen < 90 else None
+
+    def _boss(self, b, t: float) -> None:
+        if b is None:
+            return
+        self.boss_seen = t
+        if b.exhausted:
+            self._glow += 1
+            self._recovered = 0
+            if self.exhausted_since is None and self._glow >= 2:
+                self.exhausted_since = t
+        else:
+            self._glow = 0
+            if self.exhausted_since is not None and b.stamina is not None and b.stamina > 0.04:
+                self._recovered += 1
+                if self._recovered >= 2:
+                    self.exhausted_since = None
+        if b.stamina is not None:
+            self.stamina = b.stamina if self.stamina is None or abs(b.stamina - self.stamina) < 0.2 else 0.5 * (self.stamina + b.stamina)
+
+    def _party(self, readings: list, t: float) -> None:
+        if not readings:
+            return
+        if len(readings) != len(self.members):
+            self._party_doubt = getattr(self, "_party_doubt", 0) + 1
+            if self.members and self._party_doubt < 6:
+                return
+            self.members = [_Member() for _ in readings]
+        self._party_doubt = 0
+        self.party_seen = t
+        for m, r in zip(self.members, readings):
+            m.health, m.name = r.health, r.name
+            colour = r.name.astype(np.int16)
+            ink = colour.max(axis=2) > 170
+            if ink.sum() > 60:
+                m.me = bool(np.median(colour[ink][:, 2] - colour[ink][:, 0]) > 55)
+            m.down_since = (m.down_since or t) if r.down else None
+            if r.marked and not r.down:
+                if m.marked_since is None or t - m.mark_seen > 0.6:
+                    m.marked_since, m.announced = t, False
+                m.mark_seen = t
+            elif t - m.mark_seen > 0.6:
+                m.marked_since = None
+            hurt = r.health < LOW and not r.down
+            m.low_since = (m.low_since or t) if hurt else None
+
+    # ---- facts used by the rules -----------------------------------------------------------------
+
+    def _marked(self, t: float) -> list[int]:
+        return [i for i, m in enumerate(self.members) if m.marked_since is not None and t - m.mark_seen < 0.5 and m.mark_seen - m.marked_since >= 0.15]
+
+    @property
+    def _healer(self) -> bool:
+        return any(h.role for h in self.hands)
+
+    def _fighting(self, t: float) -> bool:
+        return t - self.boss_seen < 5
+
+    def _alive(self) -> bool:
+        me = next((m for m in self.members if m.me), None)
+        return me is None or me.down_since is None
+
+    def _umbrella_out(self, t: float) -> bool:
+        return self._active("qianshi", t) is not None
+
+    # ---- sound -----------------------------------------------------------------------------------
+
+    def _say(self, what: str, t: float, gap: float) -> None:
+        if t - self._said.get(what, -1e9) >= gap:
+            self._said[what] = t
+            self.sounds.append((t, what))
+
+    def _voice(self, t: float) -> None:
+        if not self._fighting(t) or not self._alive():
+            return
+        marked = [i for i in self._marked(t) if not self.members[i].announced]
+        if marked:
+            for i in marked:
+                self.members[i].announced = True
+            if any(self.members[i].me for i in marked):
+                self._say("点你了", t, gap=2)
+            elif len(marked) >= 3:
+                self._say("全体点名", t, gap=4)
+            else:
+                self._say(f"{marked[0] + 1}号点名", t, gap=2)
+        low = sum(m.low_since is not None and t - m.low_since >= 1.0 for m in self.members)
+        if low >= 2 and self._low_before < 2:
+            self._say("#low", t, gap=12)             # only when it gets bad, not while it stays bad
+        self._low_before = low
+        b = self.banners.current
+        if b is not None and b.id not in self._beeped:
+            phase, left = b.status(t)
+            meaning = self.meanings.get(b.id)
+            if phase == "windup" and left is not None and left <= 1.0 and meaning is not None and meaning.kind in ("parry", "dodge"):
+                self._beeped.add(b.id)
+                self._say("#beep", t, gap=0.3)
+        if self.exhausted_since is not None:
+            step = self._break_step(t)
+            if step:
+                self._say(step, t, gap=15)
+        elif self.stamina is not None and self.stamina < 0.10 and self._healer:
+            self._say("快气竭了", t, gap=45)
+        if self._healer and t - self.hud_seen < 0.6 and t - self.buffs_seen_at < 0.6:
+            busy = self.exhausted_since is not None and self._break_step(t) != "补伞"
+            if self._umbrella_out(t) or busy:
+                self.umbrella_missing_since, self._nagged = None, 0
+            else:
+                self.umbrella_missing_since = self.umbrella_missing_since or t
+                if t - self.umbrella_missing_since > (3, 18, 1e9)[self._nagged]:
+                    self._say("补伞", t, gap=3)
+                    self._nagged += 1
+
+    def _break_step(self, t: float) -> str:
+        """What a healer should do with the umbrella while the boss is exhausted."""
+        if self.exhausted_since is None:
+            return ""
+        gone = t - self.exhausted_since
+        if not self._healer:
+            return "气竭" if gone < 8 else ""
+        out = self._umbrella_out(t)
+        if out != self._out_now:
+            self._out_now, self._out_changed = out, t
+        settled = t - self._out_changed > 0.4 or gone < 0.4
+        if self._break_id != self.exhausted_since:
+            self._break_id, self._had_in_hand, self._break_done = self.exhausted_since, False, False
+        if settled and not out:
+            self._had_in_hand = True
+        if settled and out and self._had_in_hand:
+            self._break_done = True                  # thrown (or the player decided otherwise) and put back up
+        if self._break_done or gone > 10.5 or (out and self._had_in_hand):
+            return ""
+        if gone > 7.5:
+            return "" if out else "补伞"
+        return "收伞" if out else "丢伞"
+
+    def take_sounds(self) -> list[tuple[float, str]]:
+        out = list(self.sounds)
+        self.sounds.clear()
+        return out
+
+    # ---- output ----------------------------------------------------------------------------------
+
+    def scene(self, t: float) -> Scene:
+        s = Scene(t)
+        s.visible = t - self.hud_seen < 6 or (self._fighting(t) and t - self.hud_seen < 12)
+        s.dew, s.stamina = self.dew, self.stamina
+        s.exhausted_for = t - self.exhausted_since if self.exhausted_since is not None else None
+        s.cells = self._cells(t)
+        s.chips = self._chips(t)
+        s.party = [
+            Row(i + 1, m.health, (t - m.marked_since) if i in self._marked(t) and m.marked_since is not None else None, m.down_since is not None and t - m.down_since > 0.5, m.me, m.name)
+            for i, m in enumerate(self.members)
+        ] if t - self.party_seen < 6 else []
+        s.alert, s.side = self._alerts(t)
+        return s
+
+    def _cells(self, t: float) -> list[Cell]:
+        cells: list[Cell] = []
+        living = [m.health for m in self.members if m.down_since is None]
+        hurt = sum(h < 0.65 for h in living)
+        lowest = min(living, default=1.0)
+        for i, hand in enumerate(self.hands):
+            # fixed places from the first second on: fan left, umbrella right; otherwise in the order seen
+            n = {"fan": 0, "umbrella": 1}.get(hand.role, i)
+            held = hand is self.held
+            for key, timer in hand.skills.items():
+                state, left = timer.status(t)
+                cell = Cell(key, f"hand{n}", state, left, timer.total, timer.picture, held, False, None, timer.ready_at)
+                if hand.role == "umbrella" and key == "Q":
+                    active = self._active("zengshang", t)
+                    cell.effect = active.remaining(t) if active else None
+                    # another healer's buff counts: it does not stack. Near a break it is worth keeping.
+                    saving = self.stamina is not None and self.stamina < 0.12 and self.exhausted_since is None
+                    cell.good = state == "ready" and (cell.effect is None or cell.effect < 1.0) and not saving
+                elif hand.role == "umbrella" and key == "E":
+                    active = self._active("qianshi", t)
+                    cell.effect = active.remaining(t) if active else None
+                    cell.good = active is None and state == "ready" and self._break_step(t) != "丢伞"
+                elif hand.role == "fan" and key == "Q":
+                    cell.good = state == "again" or (state == "ready" and (hurt >= 2 or lowest < 0.35))
+                elif hand.role == "fan" and key == "E":
+                    if not held and self.dew is not None and state in ("ready", "blocked"):
+                        cell.state = state = "ready" if self.dew >= 2.95 else "blocked"
+                    cell.good = state == "ready" and lowest < HURT
+                if not self._fighting(t):
+                    cell.good = False
+                cells.append(cell)
+        for name in MYSTIC_SLOTS:
+            timer = self.mystic.get((self.page, name))
+            if timer is not None:
+                state, left = timer.status(t)
+                cells.append(Cell(name, "mystic", state, left, timer.total, timer.picture, True, False, None, timer.ready_at))
+        return cells
+
+    def _chips(self, t: float) -> list[Chip]:
+        chips = []
+        for key in self.buffs:
+            timer = self._active(key, t)
+            if timer is None:
+                continue
+            info = self.buff_info.get(key, {})
+            left = timer.remaining(t)
+            if info.get("hide"):
+                continue
+            quiet = info.get("quiet_above")
+            if quiet is not None and left is not None and left > quiet and (timer.stacks or 0) >= info.get("full", 0):
+                continue
+            if left is not None and left < -0.3:
+                continue
+            chips.append(Chip(key, info.get("name", ""), timer.picture, None if info.get("timeless") else left, timer.stacks, timer.plate, bool(info.get("key"))))
+        chips.sort(key=lambda c: (not c.important, c.left is None, c.left or 0))
+        return chips
+
+    def _alerts(self, t: float) -> tuple[Alert | None, list[str]]:
+        main: Alert | None = None
+        side: list[str] = []
+        b = self.banners.current
+        p = self.banners.previous
+        if b is not None and b.id not in self.meanings and p is not None and p.id in self.meanings and b.started - p.last_seen < 0.3 and t - b.started < 0.6 and p.full_at and p.full_at > t:
+            b = p                                    # text still being read: most likely the same prompt, half covered
+        if b is not None and b.last_seen - b.started >= 0.05:
+            meaning = self.meanings.get(b.id)
+            phase, left = b.status(t)
+            span = (b.full_at - b.started) if b.full_at else None
+            # shown before the words are read: every red prompt asks for a deflect
+            red = b.colour == "red"
+            main = Alert(
+                meaning.call if meaning else "卸势" if red else "看提示",
+                meaning.text if meaning else "",
+                meaning.kind if meaning else "parry" if red else "info",
+                phase, left, span, b.started,
+            )
+        rest = self.banners.leftover(t)
+        if rest is not None and rest.full_at is not None:
+            m = self.meanings.get(rest.id)
+            side.append(f"{m.call if m else rest.title or '上一条'}  {rest.full_at - t:.0f}")
+        marked = self._marked(t)
+        if marked:
+            mine = any(self.members[i].me for i in marked)
+            if mine:
+                side.insert(0, "点名：你")
+            elif len(marked) >= 3:
+                side.insert(0, "点名：全体")
+            else:
+                side.insert(0, "点名：" + "、".join(f"{i + 1}号" for i in marked))
+        if self.exhausted_since is not None:
+            gone = t - self.exhausted_since
+            step = self._break_step(t)
+            hint = {
+                "收伞": "再按伞E收回，然后长按重击丢伞",
+                "丢伞": "手持伞，长按重击",
+                "补伞": "伞E 重新放出",
+                "气竭": "首领虚弱，集中输出",
+            }.get(step, "")
+            if step and main is None:
+                main = Alert(step, hint, "break", "now", max(0.0, 10 - gone), 10, self.exhausted_since)
+            elif step:
+                side.append(f"气竭：{step}")
+        elif self.stamina is not None and self.stamina < 0.10 and self._fighting(t) and self._healer:
+            hint = "准备收伞" if self._umbrella_out(t) else "准备丢伞"
+            if main is None:
+                main = Alert("快气竭", hint, "soon", "soon", None, None, t)
+            else:
+                side.append(f"快气竭：{hint}")
+        return main, side
+
+
+def _load(path: Path) -> np.ndarray:
+    data = np.frombuffer(path.read_bytes(), np.uint8)       # cv2.imread cannot open non-ASCII paths
+    image = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    return image[..., :3].copy()

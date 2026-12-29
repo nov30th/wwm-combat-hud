@@ -46,6 +46,13 @@ def test_hidden_hud_reads_as_hidden(reader):
     assert not reader.slots.read(frame("skills_hidden")).visible
 
 
+def test_a_loading_screen_is_no_skill_bar(reader):
+    """Its light band covers all the places where a tile would be bright."""
+    assert not reader.slots.read(frame("skills_loading_screen")).sure
+    for real in ("skills_fan_ready", "skills_fan_q7_flute24", "skills_umbrella_q28"):
+        assert reader.slots.read(frame(real)).sure
+
+
 def named(reader, name):
     icons = {p.stem: shape_of(cv2.imread(str(p))) for p in (ROOT / "assets/buffs").glob("*.png")}
     out = {}
@@ -81,6 +88,25 @@ def test_boss_prompt(reader):
     assert reader.prompt.read(frame("prompt_none")) is None
 
 
+@pytest.mark.parametrize("name", ["prompt_gold", "prompt_red", "prompt_burning"])
+def test_prompts_also_stand_lower_where_the_boss_has_a_second_bar(name):
+    usual = frame(name)
+    lower = np.zeros((520, *usual.shape[1:]), np.uint8)
+    lower[200:] = usual
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    a, b = (HudReader(assets).prompt.read(f) for f in (usual, lower))
+    assert (a.colour, a.burning) == (b.colour, b.burning) and a.reach == pytest.approx(b.reach, abs=0.01)
+    assert np.array_equal(a.line_image, b.line_image) and np.array_equal(a.title_image[-60:], b.title_image[-60:])
+
+
+def test_the_hud_follows_the_width_on_taller_screens():
+    from wwmhud.layout import PROMPT
+
+    assert PROMPT.on(3840, 2160) == (1400, 280, 1040, 520)
+    assert PROMPT.on(1920, 1200) == PROMPT.on(1920, 1080) == (700, 140, 520, 260)
+    assert PROMPT.on(5120, 2160)[1:] == (280, 1040, 520)       # an ultrawide only gets longer
+
+
 def test_boss_bars(reader):
     full, empty, roped = (reader.boss.read(frame(n)) for n in ("boss_full", "boss_exhausted", "boss_roped"))
     assert full.stamina > 0.85 and not full.exhausted
@@ -95,6 +121,15 @@ def test_party(reader):
     # a red floor behind the list is not a mark
     assert not any(m.marked for m in reader.party.read(frame("party_red_floor")))
     assert sum(m.health < 0.3 for m in reader.party.read(frame("party_low"))) == 4
+
+
+def test_a_golden_frame_is_only_the_selected_team_mate(reader):
+    marked = frame("party_marked5")
+    assert [m.marked for m in reader.party.read(marked)] == [False] * 4 + [True]
+    f = marked.astype(np.int16)
+    selected = marked.copy()
+    selected[f[..., 2] - (f[..., 0] + f[..., 1]) // 2 > 40] = (110, 187, 238)       # as measured on a golden one
+    assert not any(m.marked for m in reader.party.read(selected))
 
 
 def test_no_picture_can_break_the_readers(reader):

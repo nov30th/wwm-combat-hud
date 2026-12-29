@@ -46,7 +46,8 @@ class PartyReader:
         """One entry per row in list order; empty when the list is not on screen."""
         f = frame.astype(np.int16)
         b, g, r = f[..., 0], f[..., 1], f[..., 2]
-        redness = r - (g + b) // 2
+        # a golden frame round a row is only the team-mate the player has selected
+        redness = r - (g + b) // 2 - 2 * np.maximum(0, g - b)
         left, right = PARTY_BAR_X
         members: list[MemberReading] = []
         for y in PARTY_ROW_Y:

@@ -66,10 +66,23 @@ def test_one_line_under_two_titles_means_two_things():
     assert first.call != second.call and first.key != second.key
     assert first.then is not None and "进圈" in first.then.call
     assert BOOK.explain("", "注意躲避！", 1).call == "躲开"        # title unreadable: only what is certain
-    assert BOOK.needs_title("注意躲避！", 1) and not BOOK.needs_title("注意卸势！", 1)
+    assert BOOK.needs_title("注意躲避！", 1) and not BOOK.needs_title("用骰盅盖住骰子，防止被修改！", 1)
 
 
-def play(tracker, title, text, wind_up, burn, start=100.0, until=20.0, step=1 / 15):
+def test_general_words_carry_the_advice_of_their_own_boss_only():
+    known, elsewhere = BOOK.explain("蛊毒播散", "注意分散！", 1), BOOK.explain("某招", "注意分散！", 1)
+    assert known.tip and known.sure
+    assert elsewhere.call == "分散" and not elsewhere.tip
+    assert BOOK.explain("破军", "注意卸势！", 1).tip == ""       # one letter of two in common with 破浪
+
+
+def test_a_line_that_scrolls_or_is_missing_is_known_by_its_title():
+    assert BOOK.explain("连续蝘蜓火", "域开他蝘蜓火！", 0.96).call == "同一面墙 等炸弹"
+    assert BOOK.explain("崩形", "我即是江湖", 0.94).call == "全力输出"      # it has no words of its own
+    assert not BOOK.explain("连续蝘蜓火", "全体集合到场地中央分摊伤害！", 1).sure      # other words under a known title
+
+
+def play(tracker, title, text, wind_up, burn, start=100.0, until=20.0, step=1 / 15, runs=7.0, seen=lambda age: True):
     """One boss prompt as the readers would report it: the line grows, burns back, and the banner goes."""
     from wwmhud.reader import HudReading
     from wwmhud.vision.boss import BossReading
@@ -82,9 +95,9 @@ def play(tracker, title, text, wind_up, burn, start=100.0, until=20.0, step=1 / 
         t = start + i * step
         age = t - start
         banner = None
-        if age < wind_up + burn:
-            reach = age / wind_up if age < wind_up else 1 - (age - wind_up) / 7
-            banner = PromptReading("gold", min(1.0, reach), age >= wind_up, letters, letters)
+        if age < wind_up + burn and seen(age):
+            reach = age / wind_up if age < wind_up else 1 - (age - wind_up) / runs
+            banner = PromptReading("gold", min(1.0, max(0.0, reach)), age >= wind_up, letters, letters)
         r = HudReading(t, prompt=banner, prompt_read=True, boss=BossReading(0.9, 0.9, False), boss_read=True)
         fresh = tracker.update(r)
         if fresh is not None:
@@ -114,8 +127,60 @@ def test_out_first_then_in(tracker):
     shown, said = play(tracker, "天罗", "注意躲避！", 6.8, 1.5)
     calls = {call for age, call, _ in shown if 0.5 < age < 6.5}
     assert calls == {"先出圈"}
-    assert {call for age, call, _ in shown if 7.0 < age < 8.0} == {"马上进圈"}
     assert [w for at, w in said if 6.6 < at < 7.1] == ["进圈"]
+    # the outer ring bursts 1.8 to 2.1 s after the inner one, when the game's own line has long run out:
+    # whoever walks out at zero must not be hit
+    inside = [(age, left) for age, call, left in shown if call == "马上进圈"]
+    assert inside[0][0] == pytest.approx(6.8, abs=0.1) and inside[-1][0] == pytest.approx(8.9, abs=0.15)
+    assert all(left == pytest.approx(max(0.0, 8.6 - age), abs=0.1) for age, left in inside)
+
+
+def test_the_third_wave_is_still_announced(tracker):
+    """The banner leaves 2.9 s after the full line, the last wave passes up to 4.6 s after it."""
+    shown, _ = play(tracker, "地网", "注意跳跃躲避！", 4.8, 2.9, runs=2.45)
+    jump = [(age, left) for age, call, left in shown if call == "跳 连续三波"]
+    assert jump[-1][0] == pytest.approx(9.8, abs=0.15)
+    assert all(left == pytest.approx(max(0.0, 9.5 - age), abs=0.1) for age, left in jump)
+
+
+def test_the_sea_of_fire_has_two_steps(tracker):
+    """No silk before the green circle closes; and the fire outlives the prompt."""
+    shown, said = play(tracker, "逆风执炬", "注意转火！借助缠丝荡过火海！", 8.7, 39.5, until=56.0, runs=39.0)
+    steps = {call: [age for age, c, _ in shown if c == call] for call in ("绿圈合拢就卸", "抬头荡丝 躲火")}
+    assert steps["绿圈合拢就卸"][0] == pytest.approx(8.7, abs=0.1) and steps["绿圈合拢就卸"][-1] == pytest.approx(23.6, abs=0.1)
+    assert steps["抬头荡丝 躲火"][0] == pytest.approx(23.6, abs=0.1) and steps["抬头荡丝 躲火"][-1] == pytest.approx(51.4, abs=0.15)
+    assert [at for at, w in said if w == "抬头荡丝"] == [pytest.approx(23.6, abs=0.1)]
+    assert [at for at, w in said if w == "#beep" and at > 10] == [pytest.approx(22.6, abs=0.1)]
+
+
+def test_the_count_ends_at_the_hit_not_at_the_full_line(tracker):
+    # the worm lands with 8.7 s left on the line
+    shown, said = play(tracker, "蛊虫破体", "卸势接住飞往地面的毒虫！", wind_up=20.0, burn=0.0, until=13.0)
+    left = {round(age, 1): (call, n) for age, call, n in shown}
+    assert left[5.0][1] == pytest.approx(6.3, abs=0.2) and left[11.0][1] == pytest.approx(0.3, abs=0.2)
+    assert [round(at) for at, what in said if what == "#beep"] == [10]
+    assert left[12.6][0] is None                 # over, although the line goes on
+
+
+def test_three_sweeps_are_counted_one_by_one(tracker):
+    shown, said = play(tracker, "怒流横扫", "该技能不可卸势，可以闪避和跳跃应对！", wind_up=4.8, burn=12.0, runs=11.0, until=18.0)
+    calls = list(dict.fromkeys(call for _, call, _ in shown if call))
+    assert calls[-3:] == ["跳水柱 共三次", "跳第二次", "跳第三次"]
+    assert [round(at - 4.8, 1) for at, what in said if what == "#beep"] == pytest.approx([2.8, 5.8, 9.4], abs=0.2)
+    assert [call for age, call, _ in shown if 15.8 < age < 16.6][-1] == "跳第三次"      # not back to the first
+
+
+def test_a_long_attack_that_is_broken_off_is_not_counted_on(tracker):
+    shown, _ = play(tracker, "逆风执炬", "注意转火！借助缠丝荡过火海！", 8.7, 20.0, until=56.0, runs=39.0)
+    assert max(age for age, call, _ in shown if call) < 8.7 + 20 + 4
+
+
+def test_a_prompt_lost_for_a_moment_keeps_its_second_stage(tracker):
+    """In one guide video a flash right after the start cost the whole second stage."""
+    shown, said = play(tracker, "如入欲网", "借助缠丝荡向空中躲避地面伤害！", 13.0, 9.8, until=30.0, runs=9.4, seen=lambda age: not 0.3 < age < 0.85)
+    stay = [age for age, call, _ in shown if call == "留在空中"]
+    assert stay and stay[0] == pytest.approx(13.0, abs=0.1) and stay[-1] == pytest.approx(23.9, abs=0.15)
+    assert "别下来" in [w for _, w in said]
 
 
 def test_a_prompt_broken_off_has_no_second_stage(tracker):
@@ -319,3 +384,79 @@ def test_the_shipped_times_win_over_remembered_ones(tmp_path):
     (tmp_path / "learned.json").write_text(json.dumps({"windups": {"天罗|注意躲避！": 24.0, "某招|没录过的提示": 7.5}, "icons": {}}, ensure_ascii=False), encoding="utf-8")
     t = Tracker(Path(__file__).resolve().parent.parent / "assets", tmp_path)
     assert t.banners.memory["天罗|注意躲避！"] == 6.7 and t.banners.memory["某招|没录过的提示"] == 7.5
+
+
+# ---- is this a fight at all? ---------------------------------------------------------------------
+
+def see(tracker, seconds, start, skills=True, boss=0.9, party=(), banner=None, sure=True, look=0, step=0.05):
+    """The same picture for a while; returns the last scene and everything said."""
+    from wwmhud.reader import HudReading
+    from wwmhud.vision.boss import BossReading
+    from wwmhud.vision.party import MemberReading
+    from wwmhud.vision.prompt import PromptReading
+    from wwmhud.vision.slots import SkillsReading
+
+    letters = np.zeros((70, 940, 3), np.uint8)
+    letters[20:50, 200:700:7] = 255
+    name, said, t = np.zeros((40, 200, 3), np.uint8), [], start
+    for i in range(int(seconds / step)):
+        t = start + i * step
+        members = [MemberReading(name=name, health=h, sure=True, down=False, marked=False, me=k == 0, role="healer" if k == 0 else "damage") for k, h in enumerate(party)]
+        prompt = PromptReading("gold", min(1.0, 0.02 + i * step / 5), False, letters, letters) if banner else None
+        r = HudReading(t, skills=SkillsReading(skills, np.eye(400)[look] if skills else None, sure=sure), prompt=prompt, prompt_read=True,
+                       boss=BossReading(boss, 0.9, False) if boss is not None else None, boss_read=True, party=members or None)
+        fresh = tracker.update(r)
+        if fresh is not None and banner:
+            tracker.set_text(fresh, *banner, 1.0, t)
+        said += [w for _, w in tracker.take_sounds()]
+    return tracker.scene(t), said
+
+
+def test_a_light_page_is_no_skill_bar(tracker):
+    scene, _ = see(tracker, 3, 100, boss=None, sure=False)
+    assert not scene.visible and not tracker.hands
+    assert see(tracker, 1, 103, boss=None)[0].visible                     # the real one
+    assert see(tracker, 1, 104, boss=None, sure=False)[0].visible         # the same weapon in front of snow
+
+
+def test_everything_goes_when_the_fight_is_left(tracker):
+    party = [1.0] * 10
+    assert see(tracker, 3, 100, party=party)[0].party
+    assert see(tracker, 3, 103, skills=False, party=party)[0].visible     # swinging on a thread: the boss is still there
+    assert see(tracker, 3, 106, boss=None, party=party)[0].party          # its bar has turned gold: the list is still there
+    assert not see(tracker, 1, 109, skills=False, boss=None)[0].visible   # loading screen
+
+
+def test_only_skills_without_a_boss(tracker):
+    scene, _ = see(tracker, 3, 100, boss=None, party=[1.0] * 5)
+    assert scene.visible and not scene.party
+    assert see(tracker, 2, 103, boss=None, party=[1.0, 0.6, 1.0, 1.0, 1.0])[0].party       # somebody needs a heal
+    assert not see(tracker, 6, 105, boss=None, party=[1.0] * 5)[0].party
+
+
+def test_a_dead_boss_ends_the_fight(tracker):
+    party = [1.0] * 10
+    see(tracker, 3, 100, boss=0.01, party=party)
+    scene, _ = see(tracker, 8, 103, skills=False, boss=None, party=party)
+    assert not scene.visible
+
+
+def test_words_nobody_knows_need_a_boss_or_a_group(tracker):
+    line = ("某处", "躲避地面火焰！")
+    scene, said = see(tracker, 2, 100, boss=None, banner=line)
+    assert scene.alert is None and said == []
+    see(tracker, 1, 105, boss=None)
+    scene, said = see(tracker, 2, 110, boss=None, party=[1.0] * 5, banner=line)
+    assert scene.alert is not None and said
+    see(tracker, 1, 115, boss=None)
+    scene, said = see(tracker, 2, 120, boss=None, banner=("地网", "注意跳跃躲避！"))
+    assert scene.alert.call == "准备三段跳" and "准备跳" in said
+
+
+def test_a_known_prompt_alone_is_a_fight(tracker):
+    """Climbing a wall with a bomb in hand the game hides the skills, the party and the red of the boss bar."""
+    see(tracker, 3, 100, party=[1.0] * 5)
+    scene, _ = see(tracker, 8, 103, skills=False, boss=None)
+    assert not scene.visible
+    scene, said = see(tracker, 4.4, 111, skills=False, boss=None, banner=("缘壁牵钩", "进圈卸势，持续拉扯舌头使其坠落！"))
+    assert scene.visible and scene.alert.call.startswith("两人卸势") and said == ["卸红圈，扔炸弹", "#beep"]

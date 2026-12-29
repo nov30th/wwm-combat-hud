@@ -49,7 +49,7 @@ def test_a_second_of_fight_end_to_end(program):
     assert scene.visible
     q = next(c for c in scene.cells if (c.group, c.key) == ("hand0", "Q"))
     assert q.state == "cooldown" and 5.5 < q.left < 8
-    assert scene.alert is not None and scene.alert.kind == "parry"
+    assert scene.alert is not None and scene.alert.call == "首领点数 卸势"
     assert [r.number for r in scene.party if r.marked_for is not None] == [5]
     assert "点名：5号" in scene.side
     assert all(p.isVisible() for p in program.panels.values())

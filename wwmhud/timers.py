@@ -230,6 +230,12 @@ class BuffTimer:
         return float(np.median(recent or [self.ends[-1][1]])) - t
 
 
+# How the line of a running attack reads while it goes back: evenly from 0.99 at the start to -0.024 when the attack is
+# over, because the reading is a little short. The ornament in the middle hides the last fifth of it. Measured on 23
+# lines of 1.5 to 39 s in 4K and 1080p; the banner leaves 0.4 s after the line is empty.
+RUN_START, RUN_OVER = 0.99, -0.024
+
+
 @dataclass
 class Banner:
     """One boss prompt from first sight to end."""
@@ -247,7 +253,9 @@ class Banner:
     points: list[tuple[float, float]] = field(default_factory=list)
     burn: list[tuple[float, float]] = field(default_factory=list)
     burning_since: float | None = None
+    over_at: float | None = None       # when the running attack ends
     full_at: float | None = None       # predicted or seen moment the line is full
+    early: float = 0.0                 # this attack strikes so long before its line is full
     last_seen: float = 0.0
     speed_known: bool = False
     remembered: float | None = None    # wind-up of this same text last time
@@ -263,11 +271,31 @@ class Banner:
                 self.burning_since = t
                 self.full_at = min(self.full_at, t) if self.full_at and self.full_at > t - 1 else t
             self.burn.append((t, r.reach))
+            self.run_out()
             return
         if self.burning_since is not None:
             return
         self.points.append((t, r.reach))
         self._fit(t)
+
+    def run_out(self) -> None:
+        """When the running attack is over. Its line goes back evenly, so all its readings together say when it is
+        empty, long after it has become too short to be read."""
+        a = np.array(self.burn)
+        again = np.flatnonzero(np.diff(a[:, 1]) > 0.08)
+        if len(again):
+            a = a[again[-1] + 1:]                    # it was filled again
+        if len(a) < 4 or a[0, 1] - a[-1, 1] < 0.05:
+            return
+        whole = a
+        if not len(again) and a[0, 1] > 0.93:        # seen from the start, which counts as much as 20 readings
+            whole = np.vstack([a, np.repeat([[self.burning_since - 0.04, RUN_START]], 20, axis=0)])
+        slope, offset = np.polyfit(whole[:, 0], whole[:, 1], 1)
+        late = a[a[:, 0] > a[-1, 0] - 0.9]
+        if len(late) >= 8 and abs(float(np.mean(late[:, 1] - slope * late[:, 0] - offset))) > 0.02:
+            slope, offset = np.polyfit(late[:, 0], late[:, 1], 1)       # it has changed its speed
+        if slope < -0.004:
+            self.over_at = float((RUN_OVER - offset) / slope)
 
     def _fit(self, t: float) -> None:
         if self.remembered and self.remembered > 40:
@@ -292,19 +320,17 @@ class Banner:
         if not self.speed_known and self.remembered:
             self.full_at = self.started + self.remembered
 
+    @property
+    def hit_at(self) -> float | None:
+        return None if self.full_at is None else self.full_at - self.early
+
     def status(self, t: float) -> tuple[str, float | None]:
         """("windup", seconds to impact) or ("strike", seconds the attack still runs)."""
         if self.burning_since is not None:
-            left = None
-            pts = [(a, b) for a, b in self.burn if a > t - 0.9]
-            if len(pts) >= 4 and pts[-1][0] - pts[0][0] >= 0.25 and pts[0][1] - pts[-1][1] > 0.02:
-                a = np.array(pts)
-                slope, offset = np.polyfit(a[:, 0], a[:, 1], 1)
-                left = max(0.0, -offset / slope - t) if slope < -0.02 else None
-            return "strike", left
+            return "strike", None if self.over_at is None else max(0.0, self.over_at - t)
         if self.full_at is None:
             return "windup", None
-        return "windup", max(0.0, self.full_at - t)
+        return "windup", max(0.0, self.hit_at - t)
 
 
 class BannerTracker:
@@ -396,6 +422,8 @@ class BannerTracker:
         p.burning_since = p.burning_since if p.burning_since is not None else b.burning_since
         p.last_seen, p.replaced = b.last_seen, False
         p.fingerprint, p.ink = b.fingerprint, b.ink         # what it looks like now, covered or not
+        if p.burn:
+            p.run_out()
         self.current, self.previous = p, None
         return True
 
@@ -415,4 +443,4 @@ class BannerTracker:
         p = self.previous
         if p is None or not p.speed_known or p.burning_since is not None or not p.full_at:
             return None
-        return p if p.full_at - t > 0.3 else None
+        return p if p.hit_at - t > 0.3 else None

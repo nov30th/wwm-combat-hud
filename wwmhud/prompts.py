@@ -33,6 +33,11 @@ class Stage:
     tip: str = ""
     after: float | None = None    # seconds from the full line to the hit; the game often shows nothing by then
     lead: float = 0.0             # say it this much before the line is full
+    then: Stage | None = None     # what comes after that; its own times count from the end of this one
+
+    @classmethod
+    def of(cls, entry: dict | None) -> Stage | None:
+        return cls(**{**entry, "then": cls.of(entry.get("then"))}) if entry else None
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,7 @@ class Meaning:
     tip: str = ""    # how to do it, shown instead of the instruction the game shows anyway
     key: str = ""    # what its wind-up time is remembered by; empty when that time varies
     then: Stage | None = None
+    early: float = 0.0   # the hit comes this long before the line is full
     sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
     doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
 
@@ -74,7 +80,9 @@ class PromptBook:
         out = []
         for entry in self.known.values():
             for e in (entry, *entry.get("titles", {}).values()):
-                out += [e.get("say", e["call"]), e.get("then", {}).get("say", "")]
+                out.append(e.get("say", e["call"]))
+                while e := e.get("then"):
+                    out.append(e.get("say", ""))
         return [p for p in dict.fromkeys(out) if p]
 
     @staticmethod
@@ -90,7 +98,7 @@ class PromptBook:
         entry = self.known[line]
         named = {t: _alike(_plain(title), t) for t in entry.get("titles", {})}
         best = max(named, key=named.get, default="")
-        if best and named[best] >= 0.5:
+        if best and named[best] >= (0.5 if len(best) > 2 else 0.6):      # one letter of two is a coincidence
             return entry["titles"][best], self._key(line, best), True
         return entry, self._key(line), not named
 
@@ -111,7 +119,9 @@ class PromptBook:
             )
             by_title, by_text, key = ranked[0]
             clear = len(ranked) < 2 or by_title + by_text - ranked[1][0] - ranked[1][1] > 0.25
-            if clear and (by_title >= 0.75 and by_text >= 0.4 or by_title >= 0.6 and by_text >= 0.55 or by_title >= 0.9 and len(plain) < 4):
+            # long instructions scroll through a window, so often only their end is there; a few prompts are a title alone
+            piece = len(plain) < max(4, 0.6 * len(_plain(key))) or _plain(key) == head
+            if clear and (by_title >= 0.75 and by_text >= 0.4 or by_title >= 0.6 and by_text >= 0.55 or by_title >= 0.9 and piece):
                 match = key
         return match
 
@@ -119,8 +129,8 @@ class PromptBook:
         match = self._find(title, text)
         if match is not None:
             entry, key, sure = self._entry(match, title)
-            then = Stage(**entry["then"]) if "then" in entry else None
-            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then, sure, not sure)
+            then = Stage.of(entry.get("then"))
+            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then, entry.get("early", 0.0), sure, not sure)
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)
         for kind, pattern, call in _KEYWORDS:

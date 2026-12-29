@@ -1,5 +1,8 @@
 """Timing rules on made-up readings, where the right answer is known exactly."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -137,6 +140,45 @@ def test_line_that_burns_and_shrinks_is_the_attack_itself():
         k.update(banner(1 - i * 0.05 / 2, 1, True), 2.0 + i * 0.05)
     phase, left = k.current.status(2.95)
     assert phase == "strike" and left == pytest.approx(1.05, abs=0.2)
+
+
+# how the lines of six real attacks were read while they ran back, two of them in 1080p pictures
+LINES = json.loads((Path(__file__).parent / "fixtures" / "running_lines.json").read_text(encoding="utf-8"))
+
+
+def run_back(name: str) -> tuple[float, list[tuple[float, float | None]]]:
+    """When the attack was over, and the number shown until then."""
+    line = LINES[name]
+    k, shown = BannerTracker(), []
+    for i in range(20):
+        k.update(banner(0.58 + i * 0.02, 1), i * 0.05 - 1)
+    for t, reach in line["readings"]:
+        k.update(banner(reach, 1, True), t)
+        shown.append((t, k.current.status(t)[1]))
+    while t < line["leaves"]:                        # the last fifth of the line is hidden, the banner is still there
+        t += 0.05
+        k.update(banner(0.0, 1), t)
+        shown.append((t, k.current.status(t)[1]))
+    return line["leaves"] - 0.42, shown
+
+
+@pytest.mark.parametrize("name", LINES)
+def test_a_running_attack_is_counted_to_its_end(name):
+    end, shown = run_back(name)
+    first = next(t for t, left in shown if left is not None)
+    assert first < 0.3 + 0.08 * end
+    assert all(left is not None for t, left in shown if t > first)
+    assert all(left == pytest.approx(max(0.0, end - t), abs=0.3 + 0.04 * end) for t, left in shown if t > end / 2)
+
+
+def test_an_attack_that_speeds_up_is_followed():
+    k = BannerTracker()
+    for i in range(20):
+        k.update(banner(0.58 + i * 0.02, 1), i * 0.05 - 1)
+    for i in range(100):                             # 20 s at first, twice as fast from the third second on
+        t = i * 0.05
+        k.update(banner(0.99 - t / 20 - max(0.0, t - 3) / 20, 1, True), t)
+    assert k.current.status(4.95)[1] == pytest.approx((0.99 - 4.95 / 20 - 1.95 / 20 + 0.024) * 10, abs=0.6)
 
 
 def test_the_next_prompt_may_have_almost_the_same_words():

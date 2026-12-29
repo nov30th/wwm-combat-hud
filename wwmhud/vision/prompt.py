@@ -38,27 +38,36 @@ class PromptReader:
         self._misses = 0
 
     def _centre(self, frame: np.ndarray) -> tuple[int, int] | None:
+        # while a prompt is up only its own place is looked at
+        for line_y in sorted(LINE_Y, key=lambda y: abs(y - self._last[1])) [:1] if self._last else LINE_Y:
+            found = self._at(frame, line_y)
+            if found is not None:
+                self._last, self._misses = found, 0
+                return found
+        self._misses += 1
+        if self._misses > 6:
+            self._last = None
+        return None
+
+    def _at(self, frame: np.ndarray, line_y: int) -> tuple[int, int] | None:
         h = self.half
-        y0, x0 = LINE_Y - SWAY - h, LINE_CX - SWAY - h
-        area = frame[y0 : LINE_Y + SWAY + h + 1, x0 : LINE_CX + SWAY + h + 1]
-        area = darkest(area)
-        scores = cv2.matchTemplate(area, self.ornament, cv2.TM_CCOEFF_NORMED)
+        y0, x0 = line_y - SWAY - h, LINE_CX - SWAY - h
+        area = frame[y0 : line_y + SWAY + h + 1, x0 : LINE_CX + SWAY + h + 1]
+        if area.shape[0] < 2 * (SWAY + h) + 1:
+            return None
+        scores = cv2.matchTemplate(darkest(area), self.ornament, cv2.TM_CCOEFF_NORMED)
         _, best, _, (x, y) = cv2.minMaxLoc(scores)
         if best < MATCH:
             # a flash washes the ornament out in the very moment the line is full
-            near = None
-            if self._last is not None:
-                left, top = max(0, self._last[0] - x0 - h - 5), max(0, self._last[1] - y0 - h - 5)
-                near = scores[top : top + 11, left : left + 11]
-            if near is None or not near.size or near.max() < KEEP:
-                self._misses += 1
-                if self._misses > 6:
-                    self._last = None
+            if self._last is None:
+                return None
+            left, top = max(0, self._last[0] - x0 - h - 5), max(0, self._last[1] - y0 - h - 5)
+            near = scores[top : top + 11, left : left + 11]
+            if not near.size or near.max() < KEEP:
                 return None
             row, column = np.unravel_index(int(np.argmax(near)), near.shape)
             x, y = left + int(column), top + int(row)
-        self._last, self._misses = (x0 + x + h, y0 + y + h), 0
-        return self._last
+        return x0 + x + h, y0 + y + h
 
     @staticmethod
     def _length(frame: np.ndarray, cx: int, cy: int) -> int:

@@ -6,19 +6,22 @@ One rule everywhere: bright means it can be pressed. Red is only used for danger
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QTransform
 
 from ..tracker import Alert, Cell, Chip, Row, Scene
 
 # panel rectangles on a 3840x2160 picture: x, y, w, h
-STRIP = (1390, 1500, 1060, 256)
+STRIP = (1390, 1500, 1060, 264)
 ALERT = (1480, 676, 880, 262)
 PARTY = (930, 1040, 330, 296)
 
-WHITE, SKY, YELLOW, ORANGE, DANGER = QColor("#ffffff"), QColor("#56b4e9"), QColor("#f0e442"), QColor("#e69f00"), QColor("#ff5a30")
+WHITE, SKY, YELLOW, DANGER = QColor("#ffffff"), QColor("#56b4e9"), QColor("#f0e442"), QColor("#ff5a30")
+AGAIN, HURRY = QColor("#7dffc4"), QColor("#ffb347")     # second stage: press it again; its last second
+HELD = QColor("#ffd27a")      # frame of the weapon in hand; gold because heals fill the screen with teal and white
 PLATE = QColor(0, 0, 0, 135)
 _FONT = "Microsoft YaHei UI"
 
@@ -32,17 +35,37 @@ def _font(size: float, bold: bool = True) -> QFont:
 
 def text(p: QPainter, x: float, y: float, s: str, size: float, colour: QColor = WHITE, align: str = "c", outline: float = 5) -> float:
     """Outlined text on a baseline. Returns its width."""
-    font = _font(size)
-    path = QPainterPath()
-    path.addText(0, 0, font, s)
-    width = path.boundingRect().right()
+    if not s:
+        return 0.0
+    device = p.worldTransform()
+    picture, width, dx, dy = _stamp(s, size, colour.rgba(), outline, round(device.m11(), 4))
     left = x - (width / 2 if align == "c" else width if align == "r" else 0)
-    path.translate(left, y)
-    p.setPen(QPen(QColor(0, 0, 0, 230), outline, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(path)
-    p.fillPath(path, colour)
+    corner = device.map(QPointF(left + dx, y + dy))
+    p.save()
+    p.setWorldTransform(QTransform())
+    p.drawImage(QPointF(round(corner.x()), round(corner.y())), picture)     # whole pixels keep it sharp
+    p.restore()
     return width
+
+
+@lru_cache(maxsize=240)
+def _stamp(s: str, size: float, colour: int, outline: float, scale: float) -> tuple[QImage, float, float, float]:
+    """The words drawn once at the size they have on screen: outlining letters is the slowest thing here."""
+    path = QPainterPath()
+    path.addText(0, 0, _font(size), s)
+    box = path.boundingRect()
+    edge = outline / 2 + 2 / scale
+    image = QImage(math.ceil((box.width() + 2 * edge) * scale) + 1, math.ceil((box.height() + 2 * edge) * scale) + 1, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0)
+    q = QPainter(image)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    q.scale(scale, scale)
+    q.translate(edge - box.x(), edge - box.y())
+    q.setPen(QPen(QColor(0, 0, 0, 230), outline, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    q.drawPath(path)
+    q.fillPath(path, QColor.fromRgba(colour))
+    q.end()
+    return image, box.right(), box.x() - edge, box.y() - edge
 
 
 def seconds(left: float, fine_below: float = 3.0) -> str:
@@ -103,10 +126,42 @@ def _diamond(cx: float, cy: float, r: float) -> QPolygonF:
     return QPolygonF([QPointF(cx, cy - r), QPointF(cx + r, cy), QPointF(cx, cy + r), QPointF(cx - r, cy)])
 
 
-def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float) -> None:
+def _outline(cx: float, cy: float, r: float, share: float) -> QPolygonF:
+    """The first part of a diamond's outline, clockwise from the top."""
+    corners = [(0, -1), (1, 0), (0, 1), (-1, 0), (0, -1)]
+    points, walk = [QPointF(cx, cy - r)], 4 * min(1.0, max(0.0, share))
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+        part = min(1.0, walk)
+        points.append(QPointF(cx + r * (x0 + (x1 - x0) * part), cy + r * (y0 + (y1 - y0) * part)))
+        walk -= part
+        if walk <= 0:
+            break
+    return QPolygonF(points)
+
+
+SECOND_SPAN = 2.8                                       # what is left when the icon first turns usable
+
+
+def _second_press(p: QPainter, c: Cell, cx: float, cy: float, r: float) -> None:
+    """How long the second press still works: the icon's own frame runs out, with the seconds inside."""
+    colour = AGAIN if c.second > 1 else HURRY
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(0, 0, 0, 95))
+    p.drawPolygon(_diamond(cx, cy, r))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(0, 0, 0, 150), 11, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+    p.drawPolygon(_diamond(cx, cy, r))
+    p.setPen(QPen(colour, 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+    p.drawPolyline(_outline(cx, cy, r, c.second / SECOND_SPAN))
+    text(p, cx, cy + r * 0.35, f"{max(0.0, c.second):.1f}", r * 0.97, WHITE if c.second > 1 else HURRY, outline=8)
+
+
+def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, away: float = 0.0) -> None:
+    """`away` is 1 for the weapon that is not in hand: its icons fade, its numbers do not."""
     mystic = c.group == "mystic"
     r = size / 2
     lit = c.state in ("ready", "again")
+    p.setOpacity(1 - 0.36 * away)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(PLATE)
     p.drawPolygon(_diamond(cx, cy, r + 7))
@@ -122,16 +177,24 @@ def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float) -
     if c.picture is not None:
         s = size * pop * (1.0 if not mystic else 1.12)
         p.drawImage(QRectF(cx - s / 2, cy - s / 2, s, s), skill_image(c.picture, mystic, lit))
-    if lit:
+    if c.second is not None:
+        _second_press(p, c, cx, cy, r)
+    elif lit:
         fresh = c.popped_at is not None and 0 <= now - c.popped_at < 1.5
-        p.setPen(QPen(ORANGE if c.state == "again" else WHITE, 8 if c.state == "again" or fresh else 3))
+        frame = AGAIN if c.state == "again" else WHITE if mystic or away > 0.5 else HELD
+        p.setPen(QPen(frame, 8 if c.state == "again" or fresh else 5 if frame is HELD else 3))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPolygon(_diamond(cx, cy, r * pop))
+    elif not mystic and away < 0.5:
+        p.setPen(QPen(QColor(HELD.red(), HELD.green(), HELD.blue(), 150), 4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolygon(_diamond(cx, cy, r))
+    p.setOpacity(1.0)
     if c.state == "cooldown":
         colour = YELLOW if c.left < 3 else WHITE
         text(p, cx, cy + size * 0.20, seconds(c.left), size * 0.56, colour, outline=7)
-    elif c.state == "again":
-        text(p, cx, cy + size * 0.12, "再按", size * 0.33, ORANGE, outline=7)
+    elif c.state == "again" and c.second is None:
+        text(p, cx, cy + size * 0.12, "再按", size * 0.33, WHITE, outline=7)
     elif c.state == "blocked":
         p.setPen(QPen(QColor(190, 190, 190, 210), 6))
         p.drawLine(QPointF(cx - r * 0.42, cy - r * 0.42), QPointF(cx + r * 0.42, cy + r * 0.42))
@@ -161,6 +224,20 @@ def _chip(p: QPainter, c: Chip, x: float, y: float) -> float:
     return used + 12
 
 
+def _ink(p: QPainter, x: float, y: float) -> None:
+    """A soft dark blot behind the weapon in hand, so it stands out on bright ground too."""
+    p.save()
+    p.translate(x, y)
+    p.scale(215, 125)
+    shade = QRadialGradient(0, 0, 1)
+    for at, alpha in ((0, 150), (0.55, 108), (1, 0)):
+        shade.setColorAt(at, QColor(0, 0, 0, alpha))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(shade)
+    p.drawEllipse(QRectF(-1, -1, 2, 2))
+    p.restore()
+
+
 def strip(p: QPainter, s: Scene) -> None:
     now = s.t
     # buffs
@@ -176,39 +253,44 @@ def strip(p: QPainter, s: Scene) -> None:
     top = 168.0
     slots = {("hand0", "Q"): 334.0, ("hand0", "E"): 466.0, ("hand1", "Q"): 602.0, ("hand1", "E"): 734.0}
     mystic = {"1": 76.0, "2": 196.0, "3": 868.0, "4": 988.0}
-    held: dict[str, bool] = {}
-    for c in s.cells:
+    held = {c.group: c.held for c in s.cells if c.group != "mystic"}
+    middle = {g: (slots[g, "Q"] + slots[g, "E"]) / 2 for g in ("hand0", "hand1")}
+    hand = next((g for g, on in held.items() if on), None)
+    slide = min(1.0, max(0.0, (now - s.held_since) / 0.16))         # size and light glide over on a swap
+    slide = 1 - (1 - slide) ** 3 if len(held) > 1 else 1.0
+    if hand is not None:
+        other = "hand1" if hand == "hand0" else "hand0"
+        _ink(p, middle[other] + (middle[hand] - middle[other]) * slide, top + 4)
+    for c in sorted(s.cells, key=lambda c: c.second is not None):      # a running second press goes on top
         if c.group == "mystic":
             _cell(p, c, mystic[c.key], top + 6, 88, now)
         elif (c.group, c.key) in slots:
-            _cell(p, c, slots[c.group, c.key], top, 116, now)
-            held[c.group] = c.held
+            away = 1 - slide if c.held else slide if len(held) > 1 else 0.0
+            size = 132 if c.second is not None else 124 - 36 * away
+            _cell(p, c, slots[c.group, c.key], top + 8 * away, size, now, away)
     for group, on in held.items():
-        x0, x1 = slots[group, "Q"] - 50, slots[group, "E"] + 50
-        if on:
-            p.fillRect(QRectF(x0, 240, x1 - x0, 6), WHITE)
-        else:
-            text(p, (x0 + x1) / 2, 252, "TAB", 24, QColor(200, 200, 200), outline=4)
+        if not on and hand is not None:
+            text(p, middle[group], 246, "TAB", 24, QColor(190, 190, 190), outline=4)
     # dew over the first weapon
-    if s.dew is not None and ("hand0" in held):
+    if s.dew is not None and "hand0" in held:
         enough = s.dew >= 2.95
         x0, step = slots["hand0", "Q"] - 58, 50.0
         for i in range(5):
             fill = min(max(s.dew - i, 0), 1)
-            p.fillRect(QRectF(x0 + i * step, 84, step - 6, 12), QColor(0, 0, 0, 150))
-            p.fillRect(QRectF(x0 + i * step, 84, (step - 6) * fill, 12), QColor("#6ff0b0") if enough else QColor("#7d93a5"))
+            p.fillRect(QRectF(x0 + i * step, 76, step - 6, 12), QColor(0, 0, 0, 150))
+            p.fillRect(QRectF(x0 + i * step, 76, (step - 6) * fill, 12), QColor("#6ff0b0") if enough else QColor("#7d93a5"))
 
 
 # ---- boss alert ------------------------------------------------------------------------------------
 
-_SHAPE = {"parry": "卸", "dodge": "躲", "move": "走", "heal": "奶", "attack": "打", "interact": "!", "info": "!", "break": "竭", "soon": "!"}
+_SHAPE = {"parry": "卸", "dodge": "躲", "jump": "跳", "move": "走", "heal": "奶", "attack": "打", "interact": "!", "info": "!", "break": "竭", "soon": "!"}
 
 
 def alert(p: QPainter, s: Scene) -> None:
     a: Alert | None = s.alert
     y_side = 40.0
     if a is not None:
-        hot = a.kind in ("parry", "dodge") or a.kind == "break"
+        hot = a.kind in ("parry", "dodge", "jump", "break")
         tone = DANGER if hot else YELLOW
         age = s.t - a.since
         pop = 1.0 + 0.22 * max(0.0, 1 - age / 0.28) if age >= 0 else 1.0
@@ -224,9 +306,7 @@ def alert(p: QPainter, s: Scene) -> None:
         text(p, 66, 90, _SHAPE.get(a.kind, "!"), 54, WHITE, outline=6)
         number = "" if a.left is None else seconds(a.left)
         room = ALERT[2] - 140 - (210 if number else 20)
-        size = 78.0
-        while size > 40 and _width(a.call, size) > room:
-            size -= 4
+        size = _fit(a.call, room, 78, 40)
         p.save()
         p.translate(140, 98)
         p.scale(pop, pop)
@@ -234,9 +314,7 @@ def alert(p: QPainter, s: Scene) -> None:
         p.restore()
         if number:
             text(p, ALERT[2] - 26, 116, number, 124, WHITE if a.phase == "strike" or a.left is None or a.left > 3 else YELLOW, "r", 9)
-        size = 34.0
-        while size > 22 and _width(a.text, size) > ALERT[2] - 60:
-            size -= 2
+        size = _fit(a.text, ALERT[2] - 60, 34, 22)
         text(p, ALERT[2] / 2, 160, a.text, size, QColor(235, 235, 235), outline=5)
         # the bar closes to the centre: empty means impact
         middle, half = ALERT[2] / 2, ALERT[2] / 2 - 24
@@ -248,9 +326,7 @@ def alert(p: QPainter, s: Scene) -> None:
         y_side = 232.0
     if s.side:
         line = "    ".join(s.side[:3])
-        size = 38.0
-        while size > 24 and _width(line, size) > ALERT[2] - 40:
-            size -= 2
+        size = _fit(line, ALERT[2] - 40, 38, 24)
         marked = next((r for r in s.party if r.marked_for is not None and r.name is not None), None)
         picture = name_image(marked.name) if marked is not None and sum(r.marked_for is not None for r in s.party) == 1 else None
         extra = picture.width() + 16 if picture is not None else 0
@@ -264,6 +340,16 @@ def alert(p: QPainter, s: Scene) -> None:
             p.drawImage(QPointF(left + width + 16, y_side - 38), picture)
 
 
+@lru_cache(maxsize=256)
+def _fit(s: str, room: float, largest: int, smallest: int) -> float:
+    """The largest type size at which the words fit."""
+    size = float(largest)
+    while size > smallest and _width(s, size) > room:
+        size -= 2
+    return size
+
+
+@lru_cache(maxsize=512)
 def _width(s: str, size: float) -> float:
     path = QPainterPath()
     path.addText(0, 0, _font(size), s)
@@ -273,9 +359,46 @@ def _width(s: str, size: float) -> float:
 # ---- party -----------------------------------------------------------------------------------------
 
 
+ROLE = {"damage": QColor("#5b8fe0"), "healer": QColor("#6fbf5a"), "tank": QColor("#d08a3a")}
+
+
 def party(p: QPainter, s: Scene) -> None:
-    for i, row in enumerate(s.party[:10]):
+    if len(s.party) > 5:                                # the same two columns of five the game draws
+        for i, row in enumerate(s.party[:10]):
+            _tile(p, row, 4 + (i // 5) * 163.0, 8 + (i % 5) * 57.0)
+        return
+    for i, row in enumerate(s.party):
         _row(p, row, 8 + i * 57.0)
+
+
+def _health_colour(health: float) -> QColor:
+    return DANGER if health < 0.30 else YELLOW if health < 0.55 else QColor(235, 235, 235)
+
+
+def _tile(p: QPainter, r: Row, x: float, y: float) -> None:
+    """One of ten players: how much health is left, in the place the game shows it."""
+    w, h = 158.0, 50.0
+    calm = r.health >= 0.80 and r.marked_for is None and not r.down
+    p.setOpacity(0.45 if calm else 1.0)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(0, 0, 0, 150))
+    p.drawRoundedRect(QRectF(x, y, w, h), 7, 7)
+    p.fillRect(QRectF(x + 5, y + 7, 6, h - 14), ROLE.get(r.role, QColor(150, 150, 150)))
+    if r.down:
+        text(p, x + w / 2 + 4, y + 37, "倒地", 32, QColor(170, 170, 170), outline=5)
+    else:
+        colour = _health_colour(r.health)
+        p.fillRect(QRectF(x + 17, y + h - 17, w - 24, 10), QColor(255, 255, 255, 45))
+        p.fillRect(QRectF(x + 17, y + h - 17, (w - 24) * r.health, 10), colour)
+        if r.health < 0.80:
+            text(p, x + w - 9, y + 30, f"{round(r.health * 100)}", 30, colour, "r", 5)
+        if r.me:
+            text(p, x + 20, y + 29, "我", 26, SKY, "l", 4)
+    if r.marked_for is not None:
+        p.setPen(QPen(DANGER, 6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(x + 1, y + 1, w - 2, h - 2), 7, 7)
+    p.setOpacity(1.0)
 
 
 def _row(p: QPainter, r: Row, y: float) -> None:
@@ -288,7 +411,7 @@ def _row(p: QPainter, r: Row, y: float) -> None:
     if r.down:
         text(p, 170, y + 37, "倒地", 34, QColor(170, 170, 170), outline=5)
     else:
-        colour = DANGER if r.health < 0.30 else YELLOW if r.health < 0.55 else QColor(235, 235, 235)
+        colour = _health_colour(r.health)
         p.fillRect(QRectF(58, y + 13, 184, 24), QColor(255, 255, 255, 45))
         p.fillRect(QRectF(58, y + 13, 184 * r.health, 24), colour)
         if r.health < 0.55:

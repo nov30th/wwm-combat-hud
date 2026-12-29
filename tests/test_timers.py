@@ -149,3 +149,41 @@ def test_the_next_prompt_may_have_almost_the_same_words():
         k.update(PromptReading("red", 0.02 + (i - 60) * 0.05 / 4, False, second, second), i * 0.05)
     assert k.current.id == 2
     assert k.current.status(89 * 0.05)[1] == pytest.approx(4 * 0.98 - 29 * 0.05, abs=0.2)
+
+
+def test_second_press_counts_down_from_the_cast_not_from_when_it_lights_up():
+    k = SkillTimer()
+    k.second_for = 3.1
+    for i in range(6):
+        k.update(ready(A), 9.7 + i * 0.05)
+    for i in range(1, 22):                          # not enough dew for two seconds: only the number shows
+        k.update(shown(30.0, 10 + i * 0.1), 10 + i * 0.1)
+    assert k.status(12.1)[0] == "cooldown"
+    k.update(ready(B), 12.2)
+    assert k.status(12.2)[0] == "again"
+    assert k.second_left(12.2) == pytest.approx(0.9, abs=0.12)
+    for i in range(1, 12):
+        k.update(ready(B), 12.2 + i * 0.1)
+    assert k.status(13.25)[0] == "cooldown"         # over, although the icon is still lit for a moment
+
+
+def test_second_press_ends_the_moment_it_is_used():
+    k = SkillTimer()
+    k.second_for = 3.1
+    for i in range(6):
+        k.update(ready(A), 9.7 + i * 0.05)
+    k.update(shown(30.0, 10.1), 10.1)
+    k.update(ready(B), 10.5)
+    assert k.status(10.5)[0] == "again"
+    k.update(shown(30.0, 11.0), 11.0)
+    assert k.status(11.0)[0] == "cooldown"
+
+
+def test_an_odd_look_long_after_the_cast_is_no_second_press():
+    k = SkillTimer()
+    k.second_for = 3.1
+    for i in range(6):
+        k.update(ready(A), 9.7 + i * 0.05)
+    k.update(shown(30.0, 10.1), 10.1)
+    k.update(ready(B), 18.0)                        # the HUD fading back in
+    assert k.status(18.0) == ("cooldown", pytest.approx(12.0, abs=0.15))

@@ -120,3 +120,40 @@ def test_no_picture_can_break_the_readers(reader):
                     f = cv2.convertScaleAbs(f, alpha=float(rng.uniform(0.2, 3)), beta=float(rng.uniform(-60, 90)))
             regions[region] = f
         reader.read(regions, float(round_))
+
+
+def raid(name: str) -> list:
+    from wwmhud.vision.party import RaidReader
+
+    r = RaidReader()
+    for _ in range(9):
+        members = r.read(frame(name))
+    return members
+
+
+def test_ten_players_health_roles_and_the_fallen():
+    m = raid("party_raid_hurt")
+    assert [round(x.health, 1) for x in m] == [0.3, 0.7, 0.4, 0.2, 0.6, 0.4, 0.5, 0.4, 0.6, 0.0]
+    assert [i + 1 for i, x in enumerate(m) if x.down] == [10]
+    assert [x.role for x in m[:9]] == ["damage"] * 4 + ["healer"] + ["damage"] * 3 + ["tank"]
+
+
+def test_ten_players_marks_and_the_flash_that_covers_health():
+    m = raid("party_raid_marked")
+    assert [i + 1 for i, x in enumerate(m) if x.marked] == [1, 10]
+    assert [i + 1 for i, x in enumerate(m) if not x.sure] == [1, 10] and not any(x.down for x in m)
+
+
+def test_ten_players_own_name():
+    assert [i + 1 for i, x in enumerate(raid("party_raid_calm")) if x.me] == [1]
+
+
+def test_five_and_ten_player_lists_are_told_apart(reader):
+    from wwmhud.vision.party import RaidReader
+
+    for name in ("party_marked5", "party_low", "party_red_floor"):
+        r = RaidReader()
+        assert not any(r.read(np.pad(frame(name), ((0, max(0, 760 - frame(name).shape[0])), (0, 0), (0, 0)))) for _ in range(5))
+    fresh = HudReader(ROOT / "assets")
+    assert len(fresh.read({"party": frame("party_raid_calm")}, 1.0).party) == 10
+    assert len(fresh.read({"party": frame("party_raid_hurt")}, 1.1).party) == 10

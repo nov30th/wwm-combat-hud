@@ -10,7 +10,7 @@ import numpy as np
 from .vision.boss import BossReader, BossReading
 from .vision.buffs import BuffReader, BuffReading
 from .vision.digits import DigitReader
-from .vision.party import MemberReading, PartyReader
+from .vision.party import MemberReading, PartyReader, RaidReader
 from .vision.prompt import PromptReader, PromptReading
 from .vision.slots import SkillsReading, SlotReader
 
@@ -35,7 +35,8 @@ class HudReader:
         self.buffs = BuffReader({k: data[f"plate_{k}"] for k in ("blue", "red", "gold")}, data["stack"], str(data["stack_labels"]))
         self.prompt = PromptReader(data["ornament"])
         self.boss = BossReader()
-        self.party = PartyReader()
+        self.party, self.raid = PartyReader(), RaidReader()
+        self._five, self._turn = False, 0
 
     def read(self, regions: dict[str, np.ndarray], t: float) -> HudReading:
         out = HudReading(t)
@@ -48,5 +49,11 @@ class HudReader:
         if "boss" in regions:
             out.boss, out.boss_read = self.boss.read(regions["boss"]), True
         if "party" in regions:
-            out.party = self.party.read(regions["party"])
+            # looking for the ten-player list costs time; while five rows are on screen it can wait
+            self._turn += 1
+            if self.raid.at is not None or not self._five or self._turn % 30 == 0:
+                out.party = self.raid.read(regions["party"])
+            if not out.party and self.raid.at is None:
+                out.party = self.party.read(regions["party"])
+                self._five = len(out.party) >= 2
         return out

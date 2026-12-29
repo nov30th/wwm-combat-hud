@@ -14,7 +14,9 @@ _KEYWORDS: list[tuple[str, str, str]] = [
     ("heal", r"治疗|救治|heal|restore", "治疗"),
     ("move", r"远离|拉开距离|离开|散开|stay away|keep away|move away|spread|distance", "远离"),
     ("move", r"集合|靠近|分摊|gather|stack|share", "集合"),
+    ("jump", r"跳跃|跳过|跳起|jump", "跳"),
     ("dodge", r"躲避|躲开|闪避|闪开|避开|dodge|evade|avoid", "躲开"),
+    ("attack", r"转火|switch target|focus", "转火"),
     ("attack", r"打断|interrupt", "打断"),
     ("attack", r"击倒|击破|击杀|击碎|摧毁|消灭|defeat|destroy|break|kill|knock", "快打"),
     ("interact", r"使用|奏响|敲击|盖住|拾取|点击|开启|use|play|cover|pick up|interact", ""),
@@ -22,11 +24,26 @@ _KEYWORDS: list[tuple[str, str, str]] = [
 
 
 @dataclass(frozen=True)
+class Stage:
+    """What to do once the line is full: many attacks ask for one thing first and another after that."""
+
+    kind: str
+    call: str
+    say: str = ""
+    tip: str = ""
+    after: float | None = None    # seconds from the full line to the hit; the game often shows nothing by then
+    lead: float = 0.0             # say it this much before the line is full
+
+
+@dataclass(frozen=True)
 class Meaning:
-    kind: str        # parry, dodge, move, heal, attack, interact, info
+    kind: str        # parry, dodge, jump, move, heal, attack, interact, info
     call: str        # shown large
     say: str         # spoken; empty = stay silent
     text: str        # the instruction as read, corrected when it is a known one
+    tip: str = ""    # how to do it, shown instead of the instruction the game shows anyway
+    key: str = ""    # what its wind-up time is remembered by; empty when that time varies
+    then: Stage | None = None
 
 
 def _plain(s: str) -> str:
@@ -38,7 +55,40 @@ class PromptBook:
         self.known: dict[str, dict] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         self.plain = {_plain(k): k for k in self.known}
 
-    def explain(self, title: str, text: str, score: float) -> Meaning:
+    def windups(self) -> dict[str, float]:
+        out = {}
+        for line, entry in self.known.items():
+            for title, e in [("", entry), *entry.get("titles", {}).items()]:
+                if "windup" in e:
+                    out[self._key(line, title)] = float(e["windup"])
+        return out
+
+    def phrases(self) -> list[str]:
+        """Everything the known prompts can say."""
+        out = []
+        for entry in self.known.values():
+            for e in (entry, *entry.get("titles", {}).values()):
+                out += [e.get("say", e["call"]), e.get("then", {}).get("say", "")]
+        return [p for p in dict.fromkeys(out) if p]
+
+    @staticmethod
+    def _key(line: str, title: str = "") -> str:
+        return f"{title}|{line}" if title else line
+
+    def needs_title(self, text: str, score: float) -> bool:
+        """Unknown lines are shown with their title; a few known ones mean different things under different titles."""
+        line = self._find("", text)
+        return line is None or "titles" in self.known[line]
+
+    def _entry(self, line: str, title: str) -> tuple[dict, str]:
+        entry = self.known[line]
+        named = {t: SequenceMatcher(None, _plain(title), t).ratio() for t in entry.get("titles", {})}
+        best = max(named, key=named.get, default="")
+        if best and named[best] >= 0.5:
+            return entry["titles"][best], self._key(line, best)
+        return entry, self._key(line)
+
+    def _find(self, title: str, text: str) -> str | None:
         plain = _plain(text)
         match = self.plain.get(plain)
         if match is None and len(plain) >= 5:
@@ -46,11 +96,22 @@ class PromptBook:
             # some instructions differ by one word that changes everything, so only near-identical ones count
             if best >= 0.88 and sum(SequenceMatcher(None, plain, k).ratio() >= best - 0.06 for k in self.plain) == 1:
                 match = self.plain[key]
+        if match is None and len(_plain(title)) >= 2:
+            # the words are half covered but the title is clear
+            named = [k for k, e in self.known.items() if any(SequenceMatcher(None, _plain(title), t).ratio() >= 0.75 for t in [*e.get("title", []), *e.get("titles", {})])]
+            best, key = max(((SequenceMatcher(None, plain, _plain(k)).ratio(), k) for k in named), default=(0.0, ""))
+            if best >= 0.4:
+                match = key
+        return match
+
+    def explain(self, title: str, text: str, score: float) -> Meaning:
+        match = self._find(title, text)
         if match is not None:
-            entry = self.known[match]
-            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match)
+            entry, key = self._entry(match, title)
+            then = Stage(**entry["then"]) if "then" in entry else None
+            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then)
         clean_title = title.strip("·. ")
         for kind, pattern, call in _KEYWORDS:
             if re.search(pattern, text, re.IGNORECASE):
-                return Meaning(kind, call or clean_title or "注意", (call if score > 0.8 else ""), text)
-        return Meaning("info", clean_title or "注意", "", text)
+                return Meaning(kind, call or clean_title or "注意", (call if score > 0.8 else ""), text, key=self._key(text, clean_title))
+        return Meaning("info", clean_title or "注意", "", text, key=self._key(text, clean_title))

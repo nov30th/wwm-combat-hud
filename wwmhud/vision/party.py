@@ -1,12 +1,15 @@
-"""The party list: health, who is down, and who the boss has marked (red frame)."""
+"""The party list: health, who is down, and who the boss has marked (red frame).
+
+Five players are drawn as rows with a thin health bar, ten as two columns of coloured tiles
+(blue damage, green healer, brown tank) whose filled width is the health."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..layout import PARTY_BAR_X, PARTY_ROW_Y
+from ..layout import PARTY_BAR_X, PARTY_ROW_Y, RAID_AT, RAID_STEP, RAID_TILE
 
 ROWS = len(PARTY_ROW_Y)
 
@@ -17,6 +20,9 @@ class MemberReading:
     marked: bool
     down: bool
     name: np.ndarray        # the name as drawn by the game
+    sure: bool = True       # False: health could not be read (a flash or a spell covers it)
+    role: str = ""          # damage, healer or tank; only the ten-player list shows it
+    me: bool | None = None  # None: judge by the colour of the name
 
 
 class PartyReader:
@@ -74,3 +80,165 @@ class PartyReader:
                 )
             )
         return members
+
+
+ROLES = ("damage", "healer", "tank")
+
+
+def _tints(f: np.ndarray) -> np.ndarray:
+    """0 = none, else 1 + index into ROLES. Hue only: tiles are see-through, so their brightness follows the scene."""
+    f = f.astype(np.float32)
+    b, g, r = f[..., 0], f[..., 1], f[..., 2]
+    out = np.zeros(b.shape, np.uint8)
+    out[(b > 50) & (b - r > 0.33 * b) & (b - g > 0.12 * b)] = 1
+    out[(g > 45) & (g - b > 0.25 * g) & (g - r > 0.12 * g)] = 2
+    out[(r > 60) & (r - b > 0.42 * r) & (r - g > 0.14 * r) & (g - b > 0.12 * r)] = 3
+    return out
+
+
+class RaidReader:
+    """Ten players. Finds the block of tiles once, then reads it in place."""
+
+    def __init__(self) -> None:
+        self.at: tuple[int, int] | None = None
+        self._lost = 0
+        self._warmth = np.zeros(10)                     # how orange each name is compared with others of its role
+        self._seen = 0
+
+    @staticmethod
+    def _tile(at: tuple[int, int], i: int) -> tuple[int, int]:
+        return round(at[0] + (i // 5) * RAID_STEP[0]), round(at[1] + (i % 5) * RAID_STEP[1])
+
+    @staticmethod
+    def _score(frame: np.ndarray, at: tuple[int, int]) -> float:
+        """Coloured where tiles start, not coloured in the thin gaps between them."""
+        w, h = RAID_TILE
+        on, gaps = [], []
+        for i in range(10):
+            x, y = RaidReader._tile(at, i)
+            tile = _tints(frame[y + 10 : y + h - 10 : 9, x + 8 : x + 60 : 4])
+            on.append(max((tile == k).mean() for k in (1, 2, 3)) > 0.5)
+            if i % 5 < 4:
+                gaps.append(float((_tints(frame[y + h + 6 : y + h + 7, x + 8 : x + 208 : 4]) > 0).mean()))
+        return float(np.mean(on)) - float(np.mean(gaps))
+
+    def _find(self, frame: np.ndarray) -> tuple[int, int] | None:
+        if self.at is not None:
+            return self.at if self._score(frame, self.at) > 0.2 else None
+        places = [(RAID_AT[0] + dx, y + dy) for y in RAID_AT[1] for dx in (-8, 8) for dy in (-10, -5, 0, 5, 10)]
+        score, place = max((self._score(frame, a), a) for a in places)
+        return self._align(frame, place) if score > 0.5 else None
+
+    @staticmethod
+    def _align(frame: np.ndarray, near: tuple[int, int]) -> tuple[int, int]:
+        """Put the block exactly on the edges of the tiles; the red frames are only a few pixels wide."""
+        reach = 18
+        tops = [near[1] + round(i * RAID_STEP[1]) for i in range(5)]
+        best_x = best_y = (-9.0, 0)
+        for d in range(-reach, reach + 1):
+            x = near[0] + d
+            if x >= 7:
+                edge = np.concatenate([frame[t + 25 : t + 60 : 3, x - 7 : x + 7] for t in tops])
+                on = _tints(edge) > 0
+                best_x = max(best_x, (float(on[:, 9:].mean() - on[:, :5].mean()), x))
+            edge = [frame[t + d - 7 : t + d + 7, near[0] + 40 : near[0] + 100 : 3] for t in tops]
+            on = np.mean([_tints(e) > 0 for e in edge], axis=(0, 2))
+            best_y = max(best_y, (float(on[9:].mean() - on[:5].mean()), near[1] + d))
+        return best_x[1], best_y[1]
+
+    def _read_tile(self, frame: np.ndarray, at: tuple[int, int], i: int) -> MemberReading:
+        w, h = RAID_TILE
+        x, y = self._tile(at, i)
+        tile = frame[y : y + h, x : x + w]
+        # three thin bands, because names, a microphone and small badges each hide a different part
+        bands = [tile[a:b, 5 : w - 5] for a, b in ((6, 16), (h // 2 - 9, h // 2 + 1), (h - 16, h - 6))]
+        tints = [_tints(band) for band in bands]
+        start = [int(sum((t[:, :110] == k).sum() for t in tints)) for k in (1, 2, 3)]
+        kind = int(np.argmax(start)) + 1
+        light = [band.max(axis=2) for band in bands]
+        own = np.concatenate([v[:, :110][t[:, :110] == kind] for v, t in zip(light, tints)])
+        name = frame[y + 20 : y + h - 16, x + 22 : x + 250]
+        health = 0.0
+        if len(own) >= 60:
+            bright = 0.70 * float(np.median(own))
+            filled = np.any([((t == kind) & (v > bright)).mean(axis=0) > 0.5 for v, t in zip(light, tints)], axis=0)
+            length = gap = 0
+            for column, on in enumerate(filled):
+                if on:
+                    length, gap = column + 1, 0
+                else:
+                    gap += 1
+                    if gap > (40 if column < 90 else 24):
+                        break
+            health = 1.0 if length > len(filled) * 0.965 else length / len(filled)
+        light = name[::2, ::2].max(axis=2).astype(np.int16)
+        lettering = float((light > np.median(light) + 60).mean())     # names of the fallen fade
+        marked = self._framed(frame, x, y)
+        edge = np.concatenate([bands[0], bands[2]]).astype(np.int16)
+        glowing = marked and float((edge[..., 2] - np.maximum(edge[..., 0], edge[..., 1]) > 60).mean()) > 0.4
+        return MemberReading(
+            health=health,
+            marked=marked,
+            down=health < 0.02 and lettering < 0.012 and not marked,
+            name=name.copy(),
+            sure=health >= 0.02 and not glowing,        # the first moment of a mark paints the tile red
+            role=ROLES[kind - 1] if len(own) >= 60 and not glowing else "",
+        )
+
+    @staticmethod
+    def _framed(frame: np.ndarray, x: int, y: int) -> bool:
+        """A strong red or pink line on all four sides. Floors and spells never draw all four."""
+        w, h = RAID_TILE
+        sides = (
+            frame[y - 6 : y + 5, x + 30 : x + w - 10].astype(np.int16),
+            frame[y + h - 5 : y + h + 6, x + 30 : x + w - 10].astype(np.int16),
+            frame[y + 12 : y + h - 12, max(0, x - 6) : x + 5].astype(np.int16).swapaxes(0, 1),
+            frame[y + 12 : y + h - 12, x + w - 5 : x + w + 6].astype(np.int16).swapaxes(0, 1),
+        )
+        for side in sides:
+            red = side[..., 2] - np.maximum(side[..., 0], side[..., 1])
+            if float(((red > 70) & (side[..., 2] > 150)).any(axis=0).mean()) < 0.7:
+                return False
+        return True
+
+    def read(self, frame: np.ndarray) -> list[MemberReading]:
+        place = self._find(frame)
+        if place is None:
+            self._lost += 1
+            if self._lost > 30:
+                self.at, self._seen = None, 0
+            return []
+        self.at, self._lost = place, 0
+        members = [self._read_tile(frame, place, i) for i in range(10)]
+        if self._seen % 8 == 0:
+            self._judge_names(frame, place, members)
+        self._seen += 1
+        own = int(np.argmax(self._warmth))
+        if self._warmth[own] < 0.5:
+            own = -1
+        return [replace(m, me=i == own) for i, m in enumerate(members)]
+
+    def _judge_names(self, frame: np.ndarray, at: tuple[int, int], members: list[MemberReading]) -> None:
+        """The player's own name is orange, all others are white. In a small picture the thin strokes blend with the
+        tile behind them; how much is taken from the damage dealers' names, of which there are always several."""
+        found: dict[int, float] = {}
+        for i, m in enumerate(members):
+            if not m.role or m.marked or m.health < 0.9:
+                continue
+            x, y = self._tile(at, i)
+            name = frame[y + 38 : y + 66, x + 26 : x + 250].astype(np.int16)
+            red = name[..., 2]
+            letters = red > max(150.0, float(np.median(red)) + 55)
+            if letters.sum() < 25:
+                continue
+            found[i] = float(np.median((red - name[..., 0])[letters]))
+        plain = sorted(v for i, v in found.items() if members[i].role == "damage")
+        if len(plain) < 3:
+            return
+        white, orange = 10.0, 85.0                      # red minus blue of the two lettering colours
+        tile = {"damage": -75.0, "healer": 20.0, "tank": 90.0}
+        blend = min(0.8, max(0.0, (white - float(np.median(plain[:-1]))) / (white - tile["damage"])))
+        for i, value in found.items():
+            usual = (1 - blend) * white + blend * tile[members[i].role]
+            warmth = (value - usual) / ((1 - blend) * (orange - white))      # 0 for white, 1 for orange
+            self._warmth[i] = warmth if self._seen == 0 else 0.7 * self._warmth[i] + 0.3 * warmth

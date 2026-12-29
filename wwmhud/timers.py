@@ -65,6 +65,10 @@ class SkillTimer:
         self.ready_at: float | None = None
         self.seen = False
         self._longest = 0.0                        # of the cooldown now running
+        # For how long after the cast a second press works, when that is a fixed time. Counted from the
+        # cooldown itself, so it needs no reading of the small border round the icon.
+        self.second_for: float | None = None
+        self.usual_total: float | None = None      # its full cooldown, until it has been seen from the start
         self._clutter = 1e9
 
     def _keep_picture(self, r: SlotReading) -> None:
@@ -79,6 +83,7 @@ class SkillTimer:
 
     def update(self, r: SlotReading, t: float) -> None:
         if r.state == "cooldown" and r.number is not None:
+            self.follow_seen = -1e9                 # a number on the icon: the second press is used or gone
             fresh = t - self.lit_at < 0.8 and not self.end.known
             low, high = t + r.number.low, t + r.number.high
             if fresh and not r.number.decimal and r.number.value >= 2:
@@ -94,6 +99,8 @@ class SkillTimer:
             self.blocked, self.dark_since = False, None
             left = self.end.remaining(t) if self.end.known else 0.0
             other_look = self.usual is not None and r.drawing is not None and float(self.usual @ r.drawing) < 0.85
+            if left > 0.8 and other_look and not self._second_possible(t):
+                return                              # the HUD fading back in can look like this for a moment
             if left > 0.8 and other_look:
                 # usable although its cooldown is running, and drawn differently: a second stage
                 if t - self.follow_seen > 0.6:
@@ -118,10 +125,22 @@ class SkillTimer:
             if t - self.dark_since > 0.45 and not (self.end.known and self.end.remaining(t) > 0.3):
                 self.blocked = True
 
+    def second_left(self, t: float) -> float | None:
+        """Seconds until the second press stops working; None when its length is not known."""
+        total = self.total or self.usual_total
+        if self.second_for is None or total is None or not self.end.known:
+            return None
+        return self.end.remaining(t) - (total - self.second_for)
+
+    def _second_possible(self, t: float) -> bool:
+        left = self.second_left(t)
+        return left is None or left > -0.3
+
     def status(self, t: float) -> tuple[str, float]:
         """("ready" | "cooldown" | "again" | "blocked" | "unknown", seconds left)"""
         left = self.end.remaining(t) if self.end.known else 0.0
-        if t - self.follow_seen < 0.35:
+        second = self.second_left(t)
+        if t - self.follow_seen < 0.35 and (second is None or second > 0):
             return "again", max(left, 0.0)
         if left > 0.05:
             return "cooldown", left
@@ -206,6 +225,7 @@ class Banner:
     title_image: np.ndarray
     title: str = ""
     text: str = ""
+    key: str = ""                      # what its wind-up is remembered by
     points: list[tuple[float, float]] = field(default_factory=list)
     burn: list[tuple[float, float]] = field(default_factory=list)
     burning_since: float | None = None
@@ -218,7 +238,9 @@ class Banner:
 
     def add(self, r: PromptReading, t: float) -> None:
         self.last_seen = t
-        if r.burning:
+        # a bright tip is not yet the attack while the line still grows
+        growing = len(self.points) >= 3 and t - self.points[-1][0] < 0.5 and self.points[-1][1] - 0.004 <= r.reach < 0.93
+        if r.burning and not (growing and self.burning_since is None):
             if self.burning_since is None:
                 self.burning_since = t
                 self.full_at = min(self.full_at, t) if self.full_at and self.full_at > t - 1 else t
@@ -268,6 +290,7 @@ class BannerTracker:
     def __init__(self) -> None:
         self.current: Banner | None = None
         self.previous: Banner | None = None
+        self.gone: Banner | None = None        # the last one that ended, however it ended
         self.memory: dict[str, float] = {}
         self._ids = 0
         self._doubt = 0
@@ -326,25 +349,34 @@ class BannerTracker:
 
     def rejoin(self, b: Banner) -> bool:
         """The text turned out to be the one before it: something had only covered it for a moment."""
-        p = self.previous
-        if p is None or b is not self.current or b.started - p.last_seen > 0.8:
+        p = self.gone
+        if p is None or b is not self.current:
+            return False
+        midway = b.burning_since is not None or (b.points and b.points[0][1] > 0.5)
+        if b.started - p.last_seen > (2.5 if midway else 0.8):
             return False
         goes_on = not p.points or not b.points or b.points[-1][1] >= p.points[-1][1] - 0.05
         same_title = len(b.title) >= 2 and b.title == p.title and goes_on
+        if p.key and b.key and p.key != b.key:
+            return False
         if not same_title and (not p.text or p.text != b.text):
             return False
         p.points += b.points
+        p.burn += b.burn
+        p.burning_since = p.burning_since if p.burning_since is not None else b.burning_since
         p.last_seen, p.replaced = b.last_seen, False
+        p.fingerprint, p.ink = b.fingerprint, b.ink         # what it looks like now, covered or not
         self.current, self.previous = p, None
         return True
 
     def _close(self, b: Banner, t: float) -> None:
-        if b.text and b.speed_known and b.full_at and not b.replaced and b.full_at - b.started > 1:
-            self.memory[b.text] = b.full_at - b.started
+        self.gone = b
+        if b.key and b.speed_known and b.full_at and not b.replaced and b.full_at - b.started > 1:
+            self.memory[b.key] = b.full_at - b.started
 
     def recall(self, b: Banner) -> None:
         """Called once the text is known: a prompt seen before gets its countdown at once."""
-        b.remembered = self.memory.get(b.text)
+        b.remembered = self.memory.get(b.key)
         if b.remembered and not b.speed_known and b.burning_since is None:
             b.full_at = b.started + b.remembered
 

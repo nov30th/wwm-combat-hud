@@ -141,7 +141,7 @@ class Engine:
                         time.sleep(0.15)
                         continue
                     title = ""
-                    if self.tracker.book.explain("", line, score).text not in self.tracker.book.known:
+                    if self.tracker.book.needs_title(line, score):
                         title, _ = reader.read(tight(banner.title_image, 150))
                 except Exception as error:  # noqa: BLE001
                     self.log(f"text error: {error}")
@@ -225,8 +225,7 @@ class Program:
         app.aboutToQuit.connect(self.close)
 
     def _prepare_voice(self) -> None:
-        book = self.engine.tracker.book.known
-        phrases = FIXED + [e.get("say", e["call"]) for e in book.values()]
+        phrases = FIXED + self.engine.tracker.book.phrases()
         missing = [p for p in phrases if not (ASSETS / "voice" / file_name(p)).exists()]
         if missing:
             threading.Thread(target=synthesise, args=(missing, DATA / "voice"), daemon=True).start()

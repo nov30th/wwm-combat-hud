@@ -34,7 +34,7 @@ SKILLS = Region(2740, 1380, 1040, 740, 1.0, 1.0)
 BUFFS = Region(1440, 1760, 960, 300, 0.5, 1.0)
 PROMPT = Region(1400, 280, 1040, 320, 0.5, 0.0)
 BOSS = Region(1100, 0, 1840, 300, 0.5, 0.0)
-PARTY = Region(160, 1320, 760, 700, 0.0, 1.0)
+PARTY = Region(160, 1320, 760, 760, 0.0, 1.0)
 
 REGIONS: dict[str, Region] = {
     "skills": SKILLS,
@@ -74,3 +74,8 @@ LINE_HALF = 430
 # Party rows inside PARTY.
 PARTY_ROW_Y = (173, 288, 403, 518, 634)
 PARTY_BAR_X = (136, 650)
+
+# Ten players: two columns of five tiles inside PARTY. The block sits at one of two heights.
+RAID_AT = (20, (166, 248))
+RAID_TILE = (318, 87)
+RAID_STEP = (328.4, 99.0)

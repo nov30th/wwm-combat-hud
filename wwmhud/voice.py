@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 
 # Lower number wins. Anything not listed is a boss call.
-_RANK = {"#beep": 0, "点你了": 1, "收伞": 2, "丢伞": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7}
+_RANK = {"#beep": 0, "点你了": 1, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7}
 FIXED = ["点你了", "全体点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
-         "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打"]
+         "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打", "跳", "转火"]
 
 
 def file_name(phrase: str) -> str:

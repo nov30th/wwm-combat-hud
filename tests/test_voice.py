@@ -1,6 +1,5 @@
 """Speech: every phrase the rules can say has a file, urgent calls cut in, stale ones are dropped. Nothing is played."""
 
-import json
 import re
 import time
 import wave
@@ -9,14 +8,14 @@ from pathlib import Path
 import pytest
 
 from wwmhud import voice
+from wwmhud.prompts import PromptBook
 
 ROOT = Path(__file__).resolve().parent.parent
 SOUNDS = ROOT / "assets" / "voice"
 
 
 def test_every_phrase_has_a_playable_file():
-    book = json.loads((ROOT / "assets" / "prompts.json").read_text(encoding="utf-8"))
-    phrases = set(voice.FIXED) | {e.get("say", e["call"]) for e in book.values()}
+    phrases = set(voice.FIXED) | set(PromptBook(ROOT / "assets" / "prompts.json").phrases())
     source = (ROOT / "wwmhud" / "tracker.py").read_text(encoding="utf-8")
     phrases |= {p for p in re.findall(r'_say\("([^"]+)"', source)}
     for phrase in phrases:

@@ -74,8 +74,49 @@ def test_menu_actions(program, tmp_path):
     assert program.settings.values["offsets"]["strip"] == [40, -25]
     program._set_panel("party", False)
     program._set_voice(False)
-    program._save_moment()
-    assert list((tmp_path / "captures").glob("*/understood.txt"))
+
+
+def test_a_saved_moment_reaches_back_before_the_click(program, tmp_path):
+    from wwmhud.capture import Shot
+
+    program.capture.area, program.capture.mode = (0, 0, 3840, 2160), "window"
+    for _ in range(26):
+        program.engine.submit(Shot(time.monotonic(), dict(shots())))
+        time.sleep(0.05)
+    target = program.engine.save_moment(tmp_path / "captures")
+    for _ in range(60):
+        if (target / "understood.txt").exists():
+            break
+        time.sleep(0.05)
+    assert "party 5" in (target / "understood.txt").read_text(encoding="utf-8")
+    assert len(list(target.glob("*_ago_party.jpg"))) >= 2 and (target / "now_skills.png").exists()
+
+
+def test_a_moved_panel_stays_where_it_is_dropped(program):
+    from PySide6.QtCore import QPoint, QPointF
+
+    class Mouse:
+        def __init__(self, x):
+            self.x = x
+
+        def globalPosition(self):  # noqa: N802 - Qt name
+            return QPointF(QPoint(self.x, 700))
+
+    for size, scale in (((0, 0, 3840, 2160), 1.25), ((0, 0, 2560, 1440), 1.0), ((0, 0, 1920, 1080), 0.7)):
+        program.capture.area = size
+        program._set_scale(scale)
+        strip = program.panels["strip"]
+        strip.offset = (0, 0)
+        program.tick()
+        program._set_moving(True)
+        before = strip.x()
+        strip.mousePressEvent(Mouse(500))
+        for x in range(500, 801, 7):
+            strip.mouseMoveEvent(Mouse(x))
+        dropped = strip.x()
+        program._set_moving(False)
+        program.tick()
+        assert dropped - before == pytest.approx(300, abs=8) and strip.x() == pytest.approx(dropped, abs=2)
 
 
 def test_scaled_picture_reads_the_same():

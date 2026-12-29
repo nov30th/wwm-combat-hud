@@ -187,3 +187,38 @@ def test_an_odd_look_long_after_the_cast_is_no_second_press():
     k.update(shown(30.0, 10.1), 10.1)
     k.update(ready(B), 18.0)                        # the HUD fading back in
     assert k.status(18.0) == ("cooldown", pytest.approx(12.0, abs=0.15))
+
+
+def test_the_icon_goes_back_to_normal_after_the_second_press():
+    k = SkillTimer()
+    normal, second = np.full((120, 120, 3), 60, np.uint8), np.full((120, 120, 3), 200, np.uint8)
+    for i in range(8):
+        k.update(SlotReading("ready", None, A, normal), 9.6 + i * 0.05)
+    k.update(shown(30.0, 10.05), 10.05)
+    for i in range(5):
+        k.update(SlotReading("ready", None, B, second), 10.4 + i * 0.05)
+    assert k.second_picture is second and k.picture is normal
+    k.update(shown(30.0, 11.0), 11.0)
+    assert k.picture is normal
+
+
+def test_a_blur_during_a_weapon_swap_is_not_kept_as_the_icon():
+    k = SkillTimer()
+    sharp = np.full((120, 120, 3), 60, np.uint8)
+    for i in range(8):
+        k.update(SlotReading("ready", None, A, sharp), 1 + i * 0.05)
+    for i, d in enumerate((B, np.eye(400)[2], np.eye(400)[3])):
+        k.update(SlotReading("ready", None, d, np.full((120, 120, 3), 230, np.uint8)), 1.5 + i * 0.05)
+    assert k.picture is sharp
+
+
+def test_a_flash_at_the_full_line_resumes_the_same_banner():
+    text = np.zeros((70, 940, 3), np.uint8)
+    text[20:50, 200:700:7] = 255
+    blank = np.full((70, 940, 3), 90, np.uint8)
+    b = BannerTracker()
+    first = None
+    for i in range(int(4.8 * 15)):
+        first = b.update(PromptReading("gold", i / 72, False, text, text), 100 + i / 15) or first
+    assert b.update(None, 105.4) is None and b.update(None, 105.5) is None
+    assert b.update(PromptReading("gold", 0.8, True, blank, blank), 105.7) is None and b.current is first

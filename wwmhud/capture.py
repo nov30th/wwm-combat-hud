@@ -24,6 +24,8 @@ Rect = tuple[int, int, int, int]            # left, top, width, height in screen
 
 _user = ctypes.WinDLL("user32", use_last_error=True)
 _user.GetForegroundWindow.restype = w.HWND
+_user.WindowFromPoint.argtypes, _user.WindowFromPoint.restype = [w.POINT], w.HWND
+_user.GetAncestor.argtypes, _user.GetAncestor.restype = [w.HWND, w.UINT], w.HWND
 _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
 
@@ -103,6 +105,17 @@ def covered(hwnd: int | None, area: Rect) -> bool:
     return r.left <= cx < r.right and r.top <= cy < r.bottom
 
 
+def other_on_top(hwnd: int, area: Rect) -> bool:
+    """Whose window is really on top in the middle of the game picture? The overlay's own let the mouse through."""
+    top = _user.GetAncestor(_user.WindowFromPoint(w.POINT(area[0] + area[2] // 2, area[1] + area[3] // 2)), 2)
+    if not top or top == hwnd:
+        return False
+    pids = w.DWORD(), w.DWORD()
+    _user.GetWindowThreadProcessId(top, ctypes.byref(pids[0]))
+    _user.GetWindowThreadProcessId(hwnd, ctypes.byref(pids[1]))
+    return pids[0].value not in (pids[1].value, _kernel.GetCurrentProcessId())
+
+
 def monitors() -> list[Rect]:
     """Monitors in the order the capture library numbers them (1, 2, ...)."""
     out: list[Rect] = []
@@ -154,7 +167,9 @@ class Shot:
 
 
 class Capture:
-    """Keeps the newest shot. Falls back from the window to its monitor when the window gives no picture."""
+    """Keeps the newest shot. Falls back from the window to its monitor when the window never gives a picture.
+
+    A window that worked before is never given up: loading screens are black or freeze for many seconds."""
 
     def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print):
         self.on_shot = on_shot
@@ -169,7 +184,11 @@ class Capture:
         self._last_bright = 0.0
         self._started = 0.0
         self._count = 0
-        self._window_failed: set[int] = set()
+        self._window_failed: set[int] = set()        # captured through the monitor for now
+        self._good: set[int] = set()                 # have given a picture
+        self._tries: dict[int, int] = {}             # how often the window gave none
+        self._retry_at = 0.0
+        self._other_in_front = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._watch, name="capture-watch", daemon=True)
@@ -184,11 +203,14 @@ class Capture:
     @property
     def in_view(self) -> bool:
         """False while the player has another window over the game."""
+        if self.mode == "monitor" and not self.whole_screen and self._other_in_front:
+            return False
         return self.whole_screen or self.area is None or not covered(self._hwnd, self.area)
 
     def restart(self, whole_screen: bool) -> None:
         self.whole_screen = whole_screen
         self._window_failed.clear()
+        self._tries.clear()
         self._end_session()
 
     # ---- session handling ------------------------------------------------------------------------
@@ -232,10 +254,29 @@ class Capture:
                 except Exception as error:  # noqa: BLE001 - for example a game running as administrator
                     self.log(f"window capture refused ({error}), using the whole monitor")
                     self._window_failed.add(hwnd)
-        elif self.mode == "window" and now - self._started > 3 and now - self._last_bright > 3:
-            self.log("window capture gives no picture, switching to the whole monitor")
-            self._window_failed.add(hwnd)
-            self._end_session()
+        elif self.mode == "window":
+            self._other_in_front = False
+            if hwnd in self._good:
+                if now - max(self._started, self._last_frame) > 15:
+                    self.log("no new picture for 15 s, starting the window capture again")
+                    self._end_session()
+            elif now - self._started > 3 and now - self._last_bright > 3:
+                self.log("window capture gives no picture, trying the whole monitor")
+                self._window_failed.add(hwnd)
+                self._tries[hwnd] = self._tries.get(hwnd, 0) + 1
+                self._retry_at = now + min(120, 10 * 2 ** self._tries[hwnd])
+                self._end_session()
+        else:
+            # the monitor also shows whatever lies over the game
+            self._other_in_front = covered(hwnd, rect) or other_on_top(hwnd, rect)
+            if now - max(self._started, self._last_frame) > 15:
+                self.log("no new picture for 15 s, starting the monitor capture again")
+                self._end_session()
+                return
+            if hwnd in self._tries and self._tries[hwnd] < 5 and now > self._retry_at and now - self._last_bright < 1 and not self._other_in_front:
+                self.log("trying the window again")
+                self._window_failed.discard(hwnd)
+                self._end_session()
 
     def _begin(self, hwnd: int | None, monitor: int | None) -> None:
         from windows_capture import WindowsCapture
@@ -277,6 +318,9 @@ class Capture:
         # the library treats the interval as a hint; at 240 Hz it may still deliver more
         if now - self._last_frame < INTERVAL_MS / 1000 * 0.8 or self.area is None:
             return
+        if hwnd is None and not self.whole_screen and self._other_in_front:
+            self._last_frame = now
+            return                                   # a video or a browser over the game is none of our business
         self._last_frame = now
         x, y, width, height = self.area
         if hwnd:
@@ -291,5 +335,7 @@ class Capture:
         shot = Shot(now, cut_regions(buffer, area, wanted))
         if any(int(r[::16, ::16].max()) > 24 for r in shot.regions.values()):
             self._last_bright = now
+            if hwnd:
+                self._good.add(hwnd)
         self.frames += 1
         self.on_shot(shot)

@@ -113,7 +113,8 @@ def skill_image(picture: np.ndarray, mystic: bool, lit: bool) -> QImage:
 def name_image(name: np.ndarray) -> QImage:
     """A player's name exactly as the game draws it, without the background."""
     f = name.astype(np.float32)
-    alpha = np.clip((f.max(axis=2) - 120) / 90, 0, 1)
+    light = f.max(axis=2)
+    alpha = np.clip((light - max(120.0, float(np.median(light)) + 25)) / 60, 0, 1)      # the tile behind drops out
     columns = np.flatnonzero((alpha > 0.6).sum(axis=0) >= 2)
     right = int(columns[-1]) + 8 if len(columns) else name.shape[1]
     return _image(np.dstack([f, alpha * 255]).astype(np.uint8)[:, :right])
@@ -325,19 +326,21 @@ def alert(p: QPainter, s: Scene) -> None:
         p.fillRect(QRectF(middle - half * share, 176, half * 2 * share, 12), WHITE if a.phase == "strike" else tone)
         y_side = 232.0
     if s.side:
-        line = "    ".join(s.side[:3])
-        size = _fit(line, ALERT[2] - 40, 38, 24)
-        marked = next((r for r in s.party if r.marked_for is not None and r.name is not None), None)
-        picture = name_image(marked.name) if marked is not None and sum(r.marked_for is not None for r in s.party) == 1 else None
-        extra = picture.width() + 16 if picture is not None else 0
-        total = _width(line, size) + extra
+        marked = s.side[0].startswith("点名")
+        pictures = [name_image(n) for n in s.names] if marked else []
+        rest = "".join("    " + line for line in s.side[1:3])
+        extra = sum(q.width() + 14 for q in pictures)
+        size = _fit(s.side[0] + rest, ALERT[2] - 40 - extra, 38, 24)
+        total = _width(s.side[0] + rest, size) + extra
         left = ALERT[2] / 2 - total / 2
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 125))
         p.drawRoundedRect(QRectF(left - 20, y_side - 40, total + 40, 54), 12, 12)
-        width = text(p, left, y_side, line, size, DANGER if marked is not None else YELLOW, "l", 6)
-        if picture is not None:
-            p.drawImage(QPointF(left + width + 16, y_side - 38), picture)
+        x = left + text(p, left, y_side, s.side[0], size, DANGER if marked else YELLOW, "l", 6)
+        for q in pictures:                              # right behind "点名："
+            p.drawImage(QPointF(x + 8, y_side - 38), q)
+            x += q.width() + 14
+        text(p, x, y_side, rest, size, DANGER if marked else YELLOW, "l", 6)
 
 
 @lru_cache(maxsize=256)

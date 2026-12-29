@@ -54,8 +54,12 @@ class SkillTimer:
     def __init__(self) -> None:
         self.end = EndTime()
         self.total: float | None = None
-        self.picture: np.ndarray | None = None
-        self.drawing: np.ndarray | None = None     # what it currently looks like when usable
+        self.picture: np.ndarray | None = None     # what it looks like when simply ready
+        self.second_picture: np.ndarray | None = None
+        self.looks: list[tuple[np.ndarray, np.ndarray]] = []     # clean drawings and pictures known beforehand
+        self.drawing: np.ndarray | None = None     # what `picture` was taken from
+        self._last_drawing: np.ndarray | None = None
+        self._steady = 0
         self.usual: np.ndarray | None = None       # what it looks like when simply ready
         self.lit_at = -1e9                         # last time seen usable
         self.dark_since: float | None = None
@@ -74,6 +78,19 @@ class SkillTimer:
     def _keep_picture(self, r: SlotReading) -> None:
         """Take a new picture only when the drawing changed or this one has a cleaner background."""
         if r.picture is None or r.drawing is None:
+            return
+        # icons blur and flash while weapons are swapped: wait until the drawing stands still
+        same = self._last_drawing is not None and float(self._last_drawing @ r.drawing) > 0.96
+        self._last_drawing, self._steady = r.drawing, self._steady + 1 if same else 0
+        if self.follow_seen > self.lit_at - 1e-6 and self.lit_at > 0:
+            self.second_picture = r.picture if self._steady >= 1 or self.second_picture is None else self.second_picture
+            return
+        if self.looks:
+            likeness, picture = max(((float(d @ r.drawing), k) for k, (d, _) in enumerate(self.looks)), default=(0.0, 0))
+            if likeness > 0.85:
+                self.picture, self.drawing = self.looks[picture][1], self.looks[picture][0]
+                return
+        if self._steady < 3 and self.picture is not None:
             return
         clutter = float(np.percentile(r.picture[::4, ::4].min(axis=2), 35))
         changed = self.drawing is None or float(self.drawing @ r.drawing) < 0.93
@@ -226,6 +243,7 @@ class Banner:
     title: str = ""
     text: str = ""
     key: str = ""                      # what its wind-up is remembered by
+    settled: bool = False              # its words are known for certain, no need to read them again
     points: list[tuple[float, float]] = field(default_factory=list)
     burn: list[tuple[float, float]] = field(default_factory=list)
     burning_since: float | None = None
@@ -252,6 +270,11 @@ class Banner:
         self._fit(t)
 
     def _fit(self, t: float) -> None:
+        if self.remembered and self.remembered > 40:
+            # more than a minute long: it moves a few pixels a second, too little to measure a speed, but its length
+            # says how much is left
+            self.full_at = t + self.remembered * (1 - self.points[-1][1])
+            return
         # The first moments are a flash; after that the line moves evenly. Only recent points
         # count, so if the game ever changes speed the countdown follows within half a second.
         pts = [(a, b) for a, b in self.points if a > max(t - 0.9, self.started + 0.15) and 0.02 < b < 0.985]
@@ -330,7 +353,7 @@ class BannerTracker:
                     if t - now.started < 0.8 and ink > now.ink and kept > 0.8:
                         now.fingerprint, now.ink = mark, ink
                         now.line_image, now.title_image = r.line_image, r.title_image
-                    elif not now.text:
+                    elif not now.settled:
                         now.line_image, now.title_image = r.line_image, r.title_image
                     if not over or r.burning:
                         now.add(r, t)
@@ -339,8 +362,15 @@ class BannerTracker:
             now.replaced = not over
             self._close(now, t)
             self.previous = now
-        elif ink < 0.004:
-            return None
+        else:
+            p = self.gone
+            if p is not None and t - p.last_seen < 1.2 and (r.burning or r.reach > 0.5) and (p.burning_since is not None or (p.full_at is not None and p.last_seen > p.full_at - 0.7)):
+                self.current, self._doubt = p, 0     # only washed out by the flash at the full line
+                p.last_seen, p.replaced, p.fingerprint, p.ink = t, False, mark, ink
+                p.add(r, t)
+                return None
+            if ink < 0.004:
+                return None
         self._ids += 1
         self._doubt = 0
         self.current = Banner(self._ids, r.colour, t, mark, r.line_image, r.title_image, ink=ink)

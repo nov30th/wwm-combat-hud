@@ -35,6 +35,7 @@ class Panel(QWidget):
         self.offset = offset                  # moved by the player, in 4K pixels
         self.scene: Scene | None = None
         self.factor = 1.0
+        self.unit = 1.0
         self.moving = False
         self._grab: QPoint | None = None
         self._empty = True
@@ -71,7 +72,7 @@ class Panel(QWidget):
         rx, ry, rw, rh = self.rect4k
         cx = x + w / 2 + (rx + rw / 2 - REF_W / 2 + self.offset[0]) * unit
         cy = y + (ry + rh / 2 + self.offset[1]) * unit
-        self.factor = unit * scale
+        self.unit, self.factor = unit, unit * scale
         size = round(rw * self.factor), round(rh * self.factor)
         spot = round(cx - size[0] / 2), round(cy - size[1] / 2), *size
         if spot != (self.x(), self.y(), self.width(), self.height()):
@@ -110,8 +111,8 @@ class Panel(QWidget):
         spot = e.globalPosition().toPoint()
         step = spot - self._grab
         self._grab = spot
-        unit = max(self.factor, 0.1)
-        self.offset = (round(self.offset[0] + step.x() / unit), round(self.offset[1] + step.y() / unit))
+        unit = max(self.unit, 0.1)              # the place depends on the game's size only, not on the panel's
+        self.offset = (self.offset[0] + step.x() / unit, self.offset[1] + step.y() / unit)
         self.move(self.pos() + step)
 
     def mouseReleaseEvent(self, _e: QMouseEvent) -> None:  # noqa: N802

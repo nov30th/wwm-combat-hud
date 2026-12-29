@@ -44,6 +44,12 @@ class Meaning:
     tip: str = ""    # how to do it, shown instead of the instruction the game shows anyway
     key: str = ""    # what its wind-up time is remembered by; empty when that time varies
     then: Stage | None = None
+    sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
+    doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
+
+
+def _alike(a: str, b: str) -> float:
+    return SequenceMatcher(None, a, b).ratio()
 
 
 def _plain(s: str) -> str:
@@ -80,38 +86,44 @@ class PromptBook:
         line = self._find("", text)
         return line is None or "titles" in self.known[line]
 
-    def _entry(self, line: str, title: str) -> tuple[dict, str]:
+    def _entry(self, line: str, title: str) -> tuple[dict, str, bool]:
         entry = self.known[line]
-        named = {t: SequenceMatcher(None, _plain(title), t).ratio() for t in entry.get("titles", {})}
+        named = {t: _alike(_plain(title), t) for t in entry.get("titles", {})}
         best = max(named, key=named.get, default="")
         if best and named[best] >= 0.5:
-            return entry["titles"][best], self._key(line, best)
-        return entry, self._key(line)
+            return entry["titles"][best], self._key(line, best), True
+        return entry, self._key(line), not named
 
     def _find(self, title: str, text: str) -> str | None:
         plain = _plain(text)
         match = self.plain.get(plain)
         if match is None and len(plain) >= 5:
-            best, key = max(((SequenceMatcher(None, plain, k).ratio(), k) for k in self.plain), default=(0.0, ""))
+            best, key = max(((_alike(plain, k), k) for k in self.plain), default=(0.0, ""))
             # some instructions differ by one word that changes everything, so only near-identical ones count
-            if best >= 0.88 and sum(SequenceMatcher(None, plain, k).ratio() >= best - 0.06 for k in self.plain) == 1:
+            if best >= 0.88 and sum(_alike(plain, k) >= best - 0.06 for k in self.plain) == 1:
                 match = self.plain[key]
         if match is None and len(_plain(title)) >= 2:
-            # the words are half covered but the title is clear
-            named = [k for k, e in self.known.items() if any(SequenceMatcher(None, _plain(title), t).ratio() >= 0.75 for t in [*e.get("title", []), *e.get("titles", {})])]
-            best, key = max(((SequenceMatcher(None, plain, _plain(k)).ratio(), k) for k in named), default=(0.0, ""))
-            if best >= 0.4:
+            # half covered words and a title, each of them only partly readable, still settle it together
+            head = _plain(title)
+            ranked = sorted(
+                ((max((_alike(head, _plain(t)) for t in [*e.get("title", []), *e.get("titles", {})]), default=0.0), _alike(plain, _plain(k)) if plain else 0.0, k) for k, e in self.known.items()),
+                key=lambda r: r[0] + r[1], reverse=True,
+            )
+            by_title, by_text, key = ranked[0]
+            clear = len(ranked) < 2 or by_title + by_text - ranked[1][0] - ranked[1][1] > 0.25
+            if clear and (by_title >= 0.75 and by_text >= 0.4 or by_title >= 0.6 and by_text >= 0.55 or by_title >= 0.9 and len(plain) < 4):
                 match = key
         return match
 
     def explain(self, title: str, text: str, score: float) -> Meaning:
         match = self._find(title, text)
         if match is not None:
-            entry, key = self._entry(match, title)
+            entry, key, sure = self._entry(match, title)
             then = Stage(**entry["then"]) if "then" in entry else None
-            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then)
+            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then, sure, not sure)
         clean_title = title.strip("·. ")
+        doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)
         for kind, pattern, call in _KEYWORDS:
             if re.search(pattern, text, re.IGNORECASE):
-                return Meaning(kind, call or clean_title or "注意", (call if score > 0.8 else ""), text, key=self._key(text, clean_title))
-        return Meaning("info", clean_title or "注意", "", text, key=self._key(text, clean_title))
+                return Meaning(kind, call or clean_title or "注意", (call if score > 0.8 else ""), text, key=self._key(text, clean_title), doubt=doubt)
+        return Meaning("info", clean_title or "注意", "", text, key=self._key(text, clean_title), doubt=doubt)

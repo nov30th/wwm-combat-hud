@@ -46,8 +46,11 @@ class Log:
 
     def __call__(self, line: str) -> None:
         stamped = f"{datetime.now():%H:%M:%S.%f}"[:-4] + "  " + line
-        with self._lock, self.path.open("a", encoding="utf-8") as f:
-            f.write(stamped + "\n")
+        try:
+            with self._lock, self.path.open("a", encoding="utf-8") as f:
+                f.write(stamped + "\n")
+        except OSError:
+            pass                                     # a full disk must not stop the overlay
         if sys.stdout is not None:
             print(stamped, flush=True)
 
@@ -76,7 +79,10 @@ class Engine:
         self.reader = HudReader(ASSETS)
         self.tracker = Tracker(ASSETS, DATA)
         self.lock = threading.Lock()
-        self.last_shots: deque[Shot] = deque(maxlen=40)      # two seconds, for "save this moment"
+        # for "save this moment": the last half minute twice a second, small enough to keep, and the newest picture as it was
+        self.history: deque[tuple[float, dict[str, bytes], str]] = deque(maxlen=60)
+        self.newest: dict[str, np.ndarray] = {}
+        self._remembered = 0.0
         self.busy_ms = 0.0
         self._next: Shot | None = None
         self._wake = threading.Event()
@@ -107,10 +113,13 @@ class Engine:
                 with self.lock:
                     fresh = self.tracker.update(reading)
                     self._spoken += self.tracker.take_sounds()
-                    self.last_shots.append(shot)
             except Exception as error:  # noqa: BLE001 - one odd frame must not end the session
                 self.log(f"read error: {type(error).__name__}: {error}")
                 continue
+            self.newest.update(shot.regions)
+            if shot.t - self._remembered >= 0.5:
+                self._remembered = shot.t
+                self._remember(shot.t)
             if fresh is not None:
                 self._texts.append(fresh)
                 self._text_wake.set()
@@ -122,34 +131,43 @@ class Engine:
         reader = TextReader()
         reader.read(np.full((60, 600, 3), 90, np.uint8))     # the first call is slow; have it before the fight
         self.log("text recognition ready")
+        open_: list[list] = []                       # [banner, not before, what was logged last]
         while True:
-            self._text_wake.wait()
+            self._text_wake.wait(0.02 if open_ else None)
             self._text_wake.clear()
             while self._texts:
-                banner = self._texts.popleft()
-                try:
-                    # read at once and again while the banner fades in, instead of waiting for it
-                    for _ in range(12):
-                        line, score = reader.read(tight(banner.line_image))
-                        if score >= 0.90 and len(line) >= 4:
-                            break
-                        time.sleep(0.03)
-                    with self.lock:
-                        waiting = banner is self.tracker.banners.current and time.monotonic() - banner.started < 6
-                    if (score < 0.80 or len(line) < 4) and waiting:
-                        self._texts.append(banner)           # something covers the words: keep trying
-                        time.sleep(0.15)
-                        continue
-                    title = ""
-                    if self.tracker.book.needs_title(line, score):
-                        title, _ = reader.read(tight(banner.title_image, 150))
-                except Exception as error:  # noqa: BLE001
-                    self.log(f"text error: {error}")
+                open_.append([self._texts.popleft(), 0.0, ""])
+            for job in list(open_):
+                if time.monotonic() < job[1]:
                     continue
-                with self.lock:
-                    self.tracker.set_text(banner, title, line, score, time.monotonic())
-                    self._spoken += self.tracker.take_sounds()
-                self.log(f"boss prompt: {title} | {line} ({score:.2f}, {banner.colour}), read {time.monotonic() - banner.started:.2f} s after it appeared")
+                try:
+                    if self._read_words(reader, tight, job):
+                        open_.remove(job)
+                except Exception as error:  # noqa: BLE001
+                    self.log(f"text error: {type(error).__name__}: {error}")
+                    open_.remove(job)
+
+    def _read_words(self, reader, tight, job: list) -> bool:  # noqa: ANN001
+        """Reads a banner at once and again until it is clear which prompt it is. True when there is no more to do."""
+        banner = job[0]
+        line, score = reader.read(tight(banner.line_image))
+        clear = score >= 0.80 and len(line) >= 4
+        book = self.tracker.book
+        title = reader.read(tight(banner.title_image, 150))[0] if not clear or book.needs_title(line, score) else ""
+        now = time.monotonic()
+        age = now - banner.started
+        with self.lock:
+            over = banner is not self.tracker.banners.current
+            known = clear or book.explain(title, "", 0.0).sure
+            done = self.tracker.set_text(banner, title, line if clear else "", score, now, final=age >= 0.5) if known else False
+            self._spoken += self.tracker.take_sounds()
+        said = f"{title} | {line} ({score:.2f}, {banner.colour})"
+        if known and said != job[2] and (done or not job[2]):
+            self.log(f"boss prompt: {said}, read {age:.2f} s after it appeared")
+            job[2] = said
+        # fading in: look again at once. Later something covers it or nobody knows it: now and then is enough
+        job[1] = now + (0.03 if age < 0.4 else 0.15)
+        return done or over or age > (2.0 if known else 6.0)
 
     def scene(self, t: float) -> tuple[Scene, list[str]]:
         with self.lock:
@@ -157,26 +175,44 @@ class Engine:
             sounds, self._spoken = [s for _, s in self._spoken], []
         return scene, sounds
 
+    def _remember(self, t: float) -> None:
+        with self.lock:
+            scene = self.tracker.scene(t)
+        pictures = {}
+        for name, picture in self.newest.items():
+            ok, data = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            if ok:
+                pictures[name] = data.tobytes()
+        lines = [f"{c.group} {c.key} {c.state} {c.left:.1f} good={c.good} effect={c.effect} second={c.second}" for c in scene.cells]
+        lines += [f"buff {c.key} {c.name} {c.left} x{c.stacks}" for c in scene.chips]
+        lines += [f"alert {scene.alert}", f"side {scene.side}", f"stamina {scene.stamina} exhausted {scene.exhausted_for} dew {scene.dew} visible {scene.visible}"]
+        lines += [f"party {r.number} {r.role} {r.health:.2f} marked={r.marked_for} down={r.down} me={r.me}" for r in scene.party]
+        self.history.append((t, pictures, "\n".join(lines)))
+
     def save_moment(self, folder: Path) -> Path:
-        """The last two seconds of the HUD regions and what was understood: what is needed to fix a mistake."""
+        """The last half minute of the HUD regions and what was understood at the time: what is needed to fix a
+        mistake. By the time somebody has opened the menu, the mistake is several seconds old. Written on the side."""
         target = folder / f"{datetime.now():%Y%m%d-%H%M%S}"
         target.mkdir(parents=True, exist_ok=True)
-        with self.lock:
-            shots = list(self.last_shots)
-            scene = self.tracker.scene(time.monotonic())
-        seen: dict[str, int] = {}
-        for shot in reversed(shots):
-            for name, picture in shot.regions.items():
-                seen[name] = seen.get(name, 0) + 1
-                if seen[name] <= 6:
+        now, history, newest = time.monotonic(), list(self.history), dict(self.newest)
+
+        def write() -> None:
+            try:
+                for name, picture in newest.items():
                     ok, data = cv2.imencode(".png", picture)
                     if ok:
-                        (target / f"{name}_{seen[name]}.png").write_bytes(data.tobytes())
-        lines = [f"{c.group} {c.key} {c.state} {c.left:.1f} good={c.good} effect={c.effect}" for c in scene.cells]
-        lines += [f"buff {c.key} {c.name} {c.left} x{c.stacks}" for c in scene.chips]
-        lines += [f"alert {scene.alert}", f"side {scene.side}", f"stamina {scene.stamina} exhausted {scene.exhausted_for} dew {scene.dew}"]
-        lines += [f"party {r.number} {r.health:.2f} marked={r.marked_for} down={r.down} me={r.me}" for r in scene.party]
-        (target / "understood.txt").write_text("\n".join(lines), encoding="utf-8")
+                        (target / f"now_{name}.png").write_bytes(data.tobytes())
+                text = []
+                for t, pictures, understood in history:
+                    ago = f"{now - t:05.1f}s_ago"
+                    for name, data in pictures.items():
+                        (target / f"{ago}_{name}.jpg").write_bytes(data)
+                    text.append(f"===== {ago}\n{understood}\n")
+                (target / "understood.txt").write_text("\n".join(text), encoding="utf-8")
+            except OSError as error:
+                self.log(f"saving failed: {error}")
+
+        threading.Thread(target=write, name="save", daemon=True).start()
         return target
 
 
@@ -203,7 +239,7 @@ class Program:
         if options.screen:
             self.settings.values["whole_screen"] = True
         self.engine = Engine(self.log)
-        self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute)
+        self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log)
         self._prepare_voice()
         self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log)
         offsets = self.settings.values["offsets"]
@@ -294,7 +330,7 @@ class Program:
         for panel in self.panels.values():
             panel.set_moving(on)
         if not on:
-            self.settings.values["offsets"] = {n: list(p.offset) for n, p in self.panels.items()}
+            self.settings.values["offsets"] = {n: [round(v) for v in p.offset] for n, p in self.panels.items()}
             self.settings.save()
 
     def _set_screen(self, on: bool) -> None:
@@ -389,6 +425,9 @@ def main() -> int:
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
     program = Program(app, options)
+    # without a console window an uncaught error would leave no trace
+    sys.excepthook = lambda kind, error, _trace: program.log(f"error: {kind.__name__}: {error}")
+    threading.excepthook = lambda args: program.log(f"error in {args.thread.name if args.thread else '?'}: {args.exc_type.__name__}: {args.exc_value}")
     if options.seconds:
         QTimer.singleShot(int(options.seconds * 1000), app.quit)
     code = app.exec()

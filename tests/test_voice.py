@@ -73,3 +73,43 @@ def test_only_one_copy_runs():
     name = f"wwm-hud-test-{time.time_ns()}"
     assert app._already_running(name) is False
     assert app._already_running(name) is True
+
+
+def test_where_to_go_is_said_before_that_it_is_you(played, monkeypatch):
+    names = {voice.file_name(p): p for p in ["点名去场边", "点你了"]}
+    out = []
+    monkeypatch.setattr(voice.winsound, "PlaySound", lambda path, flags: out.append((time.monotonic(), names[Path(path).name])))
+    v = voice.Voice([SOUNDS])
+    v.say("点名去场边")
+    time.sleep(0.3)
+    v.say("点你了")
+    time.sleep(1.4)
+    assert [w for _, w in out] == ["点名去场边", "点你了"] and out[1][0] - out[0][0] > 0.8
+
+
+def test_one_bad_sound_does_not_silence_the_rest(monkeypatch):
+    out, log = [], []
+
+    def play(path, flags):
+        if not out:
+            out.append("broken")
+            raise RuntimeError("device busy")
+        out.append(Path(path).name)
+
+    monkeypatch.setattr(voice.winsound, "PlaySound", play)
+    v = voice.Voice([SOUNDS], log=log.append)
+    v.say("卸势")
+    time.sleep(1.0)
+    v.say("治疗")
+    time.sleep(0.3)
+    assert out == ["broken", voice.file_name("治疗")] and "device busy" in log[0]
+
+
+def test_all_words_are_about_equally_loud():
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from make_voice import loudness
+
+    levels = [loudness(p) for p in SOUNDS.glob("say_*.wav")]
+    assert max(levels) - min(levels) < 4

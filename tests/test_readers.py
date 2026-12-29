@@ -157,3 +157,28 @@ def test_five_and_ten_player_lists_are_told_apart(reader):
     fresh = HudReader(ROOT / "assets")
     assert len(fresh.read({"party": frame("party_raid_calm")}, 1.0).party) == 10
     assert len(fresh.read({"party": frame("party_raid_hurt")}, 1.1).party) == 10
+
+
+def test_a_hit_that_leaves_everybody_nearly_dead_is_seen_at_once():
+    """The coloured fill is gone from almost every tile and only the watermark is left: the moment a healer needs most."""
+    from wwmhud.vision.party import RaidReader
+
+    r = RaidReader()
+    for _ in range(9):
+        before = r.read(frame("party_raid_full"))
+    after = r.read(frame("party_raid_empty"))
+    assert all(x.health > 0.85 for x in before) and before[0].me
+    assert [round(x.health, 2) for x in after] == [1.0, 0.01, 0.25] + [0.01] * 7
+    assert all(x.sure and not x.down for x in after) and after[0].me
+    assert [x.role for x in after] == ["healer", "healer", "tank"] + ["damage"] * 7
+
+
+def test_a_hidden_list_is_not_read_as_ten_dying_players():
+    from wwmhud.vision.party import RaidReader
+
+    r = RaidReader()
+    for _ in range(9):
+        r.read(frame("party_raid_full"))
+    rng = np.random.default_rng(1)
+    scenery = np.clip(rng.normal(45, 18, (190, 190, 3)), 0, 255).astype(np.uint8).repeat(4, axis=0).repeat(4, axis=1)
+    assert r.read(scenery) == []

@@ -128,9 +128,9 @@ class BuffReader:
             if min(gold[118:160, x - 2 : x + 3].any(axis=1).mean() for x in (left, right)) > 0.62:
                 found.append(k)
         row = max(([k for k in found if (k - parity) % 2 == 0] for parity in (0, 1)), key=len)
-        if not row or min(row) > 0:
+        if not row:
             return []
-        reach = -min(row)
+        reach = max(-min(row), max(row))            # icons without a frame can hide either end
         # borderless icons can sit at both ends
         while reach < 10 and all(self._is_plate(frame, BUFF_CENTRE_X + BUFF_HALF_PITCH * k) for k in (-(reach + 2), reach + 2)):
             reach += 2
@@ -173,6 +173,16 @@ class BuffReader:
             stacks = self._stacks(frame, x)
             sweep = self.sweeps[top, stacks is not None]
             left, mismatch = sweep.fit(*self._evidence(crop, plate))
+            if plate == "gold" and mismatch > 0.12:
+                # a red debuff without a frame: red plates have no more green than blue
+                middle = np.median(frame[TOP_DEBUFF + 12 : TOP_DEBUFF + 28, x - 19 : x + 19].reshape(-1, 3).astype(np.float32), axis=0)
+                if middle[2] > 40 and (middle[1] - middle[0]) / middle[2] < 0.15:
+                    other = frame[TOP_DEBUFF : TOP_DEBUFF + ICON_H, x - 25 : x + 25]
+                    if other.shape[:2] == (ICON_H, ICON_W):
+                        again = self.sweeps[TOP_DEBUFF, stacks is not None]
+                        left2, mismatch2 = again.fit(*self._evidence(other, "red"))
+                        if mismatch2 < mismatch:
+                            crop, plate, sweep, left, mismatch = other, "red", again, left2, mismatch2
             picture = crop.astype(np.float32)
             picture[sweep.angles > left] *= 2
             out.append(

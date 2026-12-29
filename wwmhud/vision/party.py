@@ -96,14 +96,24 @@ def _tints(f: np.ndarray) -> np.ndarray:
     return out
 
 
+# How bright a filled tile is, by role. On an empty tile the role's watermark has the same hue but stays far below.
+_FILLED = (95, 78, 92)
+_SEEN_ROWS, _SEEN_COLUMNS = slice(24, 64), slice(24, 200)      # where the name stands inside a tile
+
+
 class RaidReader:
     """Ten players. Finds the block of tiles once, then reads it in place."""
 
     def __init__(self) -> None:
         self.at: tuple[int, int] | None = None
-        self._lost = 0
+        self._forget()
+
+    def _forget(self) -> None:
+        self._lost = self._seen = 0
         self._warmth = np.zeros(10)                     # how orange each name is compared with others of its role
-        self._seen = 0
+        self._roles = [0] * 10                          # 1 + index into ROLES, once a tile was at least half full
+        self._other = [0] * 10
+        self._letters: list[np.ndarray | None] = [None] * 10
 
     @staticmethod
     def _tile(at: tuple[int, int], i: int) -> tuple[int, int]:
@@ -122,9 +132,31 @@ class RaidReader:
                 gaps.append(float((_tints(frame[y + h + 6 : y + h + 7, x + 8 : x + 208 : 4]) > 0).mean()))
         return float(np.mean(on)) - float(np.mean(gaps))
 
+    def _still_there(self, frame: np.ndarray, at: tuple[int, int]) -> bool:
+        """The names stand where they stood. Colour cannot tell: after a heavy hit all ten tiles are empty."""
+        known = [(i, m) for i, m in enumerate(self._letters) if m is not None]
+        if len(known) < 5:
+            return self._score(frame, at) > 0.2
+        found = 0
+        for i, letters in known:
+            x, y = self._tile(at, i)
+            light = frame[y : y + RAID_TILE[1], x : x + RAID_TILE[0]][_SEEN_ROWS, _SEEN_COLUMNS].mean(axis=2)
+            found += float(light[letters].mean() - np.median(light)) > 16
+        return found >= 0.5 * len(known)
+
+    def _remember_names(self, frame: np.ndarray, at: tuple[int, int], members: list[MemberReading]) -> None:
+        for i, m in enumerate(members):
+            if not m.sure or m.marked or m.health < 0.7:
+                continue
+            x, y = self._tile(at, i)
+            light = frame[y : y + RAID_TILE[1], x : x + RAID_TILE[0]][_SEEN_ROWS, _SEEN_COLUMNS].mean(axis=2)
+            letters = light > np.median(light) + 40
+            if 80 < letters.sum() < 0.35 * letters.size:
+                self._letters[i] = letters
+
     def _find(self, frame: np.ndarray) -> tuple[int, int] | None:
         if self.at is not None:
-            return self.at if self._score(frame, self.at) > 0.2 else None
+            return self.at if self._still_there(frame, self.at) else None
         places = [(RAID_AT[0] + dx, y + dy) for y in RAID_AT[1] for dx in (-8, 8) for dy in (-10, -5, 0, 5, 10)]
         score, place = max((self._score(frame, a), a) for a in places)
         return self._align(frame, place) if score > 0.5 else None
@@ -153,37 +185,68 @@ class RaidReader:
         # three thin bands, because names, a microphone and small badges each hide a different part
         bands = [tile[a:b, 5 : w - 5] for a, b in ((6, 16), (h // 2 - 9, h // 2 + 1), (h - 16, h - 6))]
         tints = [_tints(band) for band in bands]
-        start = [int(sum((t[:, :110] == k).sum() for t in tints)) for k in (1, 2, 3)]
-        kind = int(np.argmax(start)) + 1
         light = [band.max(axis=2) for band in bands]
-        own = np.concatenate([v[:, :110][t[:, :110] == kind] for v, t in zip(light, tints)])
+        dark = np.sum([(v < 75).mean(axis=0) > 0.5 for v in light], axis=0)
+        kind = self._roles[i]
+        health = self._length(tints, light, dark, kind) if kind else 0.0
+        if health < 0.05:                               # empty, or the role is not known yet, or somebody else
+            lengths = [self._length(tints, light, dark, k) for k in (1, 2, 3)]
+            kind = self._role(i, lengths)
+            health = lengths[kind - 1] if kind else 0.0
+        else:
+            self._other[i] = 0
         name = frame[y + 20 : y + h - 16, x + 22 : x + 250]
-        health = 0.0
-        if len(own) >= 60:
-            bright = 0.70 * float(np.median(own))
-            filled = np.any([((t == kind) & (v > bright)).mean(axis=0) > 0.5 for v, t in zip(light, tints)], axis=0)
-            length = gap = 0
-            for column, on in enumerate(filled):
-                if on:
-                    length, gap = column + 1, 0
-                else:
-                    gap += 1
-                    if gap > (40 if column < 90 else 24):
-                        break
-            health = 1.0 if length > len(filled) * 0.965 else length / len(filled)
-        light = name[::2, ::2].max(axis=2).astype(np.int16)
-        lettering = float((light > np.median(light) + 60).mean())     # names of the fallen fade
+        ink = name[::2, ::2].max(axis=2).astype(np.int16)
+        lettering = float((ink > np.median(ink) + 60).mean())         # names of the fallen fade
         marked = self._framed(frame, x, y)
         edge = np.concatenate([bands[0], bands[2]]).astype(np.int16)
         glowing = marked and float((edge[..., 2] - np.maximum(edge[..., 0], edge[..., 1]) > 60).mean()) > 0.4
+        down = health < 0.02 and lettering < 0.012 and not marked
+        if health < 0.02 and not down:
+            # alive with next to nothing left, unless a flash lies over the tile
+            covered = float(np.median(np.concatenate([v[:, : w // 2].ravel() for v in light]))) > 125
+            sure = not covered and not glowing
+            health = 0.01 if sure else 0.0
+        else:
+            sure = not glowing                          # the first moment of a mark paints the tile red
         return MemberReading(
             health=health,
             marked=marked,
-            down=health < 0.02 and lettering < 0.012 and not marked,
+            down=down,
             name=name.copy(),
-            sure=health >= 0.02 and not glowing,        # the first moment of a mark paints the tile red
-            role=ROLES[kind - 1] if len(own) >= 60 and not glowing else "",
+            sure=sure,
+            role=ROLES[kind - 1] if kind and not glowing else "",
         )
+
+    @staticmethod
+    def _length(tints: list[np.ndarray], light: list[np.ndarray], dark: np.ndarray, kind: int) -> float:
+        """How far the tile is filled from its left end, 0..1. Two of the three bands have to agree on each column,
+        or one when the others are hidden behind something bright such as the leader's flag. Empty means dark."""
+        on = np.sum([((t == kind) & (v >= _FILLED[kind - 1])).mean(axis=0) > 0.5 for t, v in zip(tints, light)], axis=0)
+        filled = (on >= 2) | ((on >= 1) & (dark == 0))
+        length = gap = 0
+        for column, on in enumerate(filled):
+            if on:
+                length, gap = column + 1, 0
+            else:
+                gap += 1
+                if gap > (40 if 0 < column < 90 and length else 24):
+                    break
+        return 1.0 if length > len(filled) * 0.965 else length / len(filled)
+
+    def _role(self, i: int, lengths: list[float]) -> int:
+        """A player's role does not change in a fight; golden or blue scenery behind an empty tile must not do it."""
+        best = int(np.argmax(lengths)) + 1
+        known = self._roles[i]
+        if known and best != known and lengths[best - 1] >= 0.5 and lengths[known - 1] < 0.05:
+            self._other[i] += 1
+            if self._other[i] >= 6:                     # somebody else stands here now
+                self._roles[i], self._letters[i] = best, None
+        else:
+            self._other[i] = 0
+            if not known and lengths[best - 1] >= 0.5:
+                self._roles[i] = best
+        return self._roles[i] or (best if lengths[best - 1] > 0 else 0)
 
     @staticmethod
     def _framed(frame: np.ndarray, x: int, y: int) -> bool:
@@ -206,12 +269,14 @@ class RaidReader:
         if place is None:
             self._lost += 1
             if self._lost > 30:
-                self.at, self._seen = None, 0
+                self.at = None
+                self._forget()
             return []
         self.at, self._lost = place, 0
         members = [self._read_tile(frame, place, i) for i in range(10)]
         if self._seen % 8 == 0:
             self._judge_names(frame, place, members)
+            self._remember_names(frame, place, members)
         self._seen += 1
         own = int(np.argmax(self._warmth))
         if self._warmth[own] < 0.5:

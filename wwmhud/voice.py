@@ -9,11 +9,14 @@ import wave
 import winsound
 from collections import deque
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
 # Lower number wins. Anything not listed is a boss call.
-_RANK = {"#beep": 0, "点你了": 1, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7}
+_RANK = {"#beep": 0, "点你了": 4, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7}
+# How long a call may wait for its turn. 点你了 lets a boss call finish first: that is the one saying where to go.
+_PATIENCE = {"点你了": 1.8}
 FIXED = ["点你了", "全体点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
          "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打", "跳", "转火"]
 
@@ -67,9 +70,10 @@ def synthesise(phrases: list[str], folder: Path, rate: int = 3) -> int:
 class Voice:
     """Plays one sound at a time. More important calls cut in; late ones are dropped."""
 
-    def __init__(self, folders: list[Path], enabled: bool = True):
+    def __init__(self, folders: list[Path], enabled: bool = True, log: Callable[[str], None] | None = None):
         self.folders = folders
         self.enabled = enabled
+        self.log = log
         self._queue: deque[tuple[float, str]] = deque()
         self._wake = threading.Event()
         self._until, self._rank = 0.0, 99
@@ -85,24 +89,34 @@ class Voice:
 
     def _run(self) -> None:
         while True:
-            self._wake.wait(0.1)
-            self._wake.clear()
-            now = time.monotonic()
-            while self._queue and now - self._queue[0][0] > 0.8:
-                self._queue.popleft()
-            if not self._queue:
-                continue
-            best = min(self._queue, key=lambda q: _RANK.get(q[1], 4))
-            rank = _RANK.get(best[1], 4)
-            if now < self._until and rank >= self._rank:
-                self._wake.set()
-                time.sleep(0.03)
-                continue
-            self._queue.remove(best)
-            path = self._find(best[1])
-            if path is None:
-                continue
-            with wave.open(str(path)) as f:
-                length = f.getnframes() / f.getframerate()
-            self._until, self._rank = now + length, rank
-            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            try:
+                self._step()
+            except Exception as error:  # noqa: BLE001 - one bad sound must not silence the rest of the evening
+                if self.log is not None:
+                    self.log(f"sound error: {type(error).__name__}: {error}")
+                time.sleep(0.05)
+
+    def _step(self) -> None:
+        self._wake.wait(0.1)
+        self._wake.clear()
+        now = time.monotonic()
+        waiting = list(self._queue)                  # the window thread may add to the queue at any moment
+        for late in [q for q in waiting if now - q[0] > _PATIENCE.get(q[1], 0.8)]:
+            self._queue.remove(late)
+            waiting.remove(late)
+        if not waiting:
+            return
+        best = min(waiting, key=lambda q: _RANK.get(q[1], 4))
+        rank = _RANK.get(best[1], 4)
+        if now < self._until and rank >= self._rank:
+            self._wake.set()
+            time.sleep(0.03)
+            return
+        self._queue.remove(best)
+        path = self._find(best[1])
+        if path is None:
+            return
+        with wave.open(str(path)) as f:
+            length = f.getnframes() / f.getframerate()
+        self._until, self._rank = now + length, rank
+        winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)

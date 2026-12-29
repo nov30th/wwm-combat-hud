@@ -52,7 +52,7 @@ class BossReader:
         # orange, not the pink of the ropes: green clearly above blue. It pulses, so the limits are low.
         glow = bar[:, 40:260]
         warm = (glow[..., 1] - glow[..., 0] >= 12) & (glow[..., 2] - glow[..., 1] >= 20) & (glow[..., 2] > 85)
-        exhausted = bool(warm.any(axis=0).mean() > 0.70)
+        glowing = bool(warm.any(axis=0).mean() > 0.70)
         cool = (bar.min(axis=2) > 95) & (bar[..., 0] >= bar[..., 2] - 12)
         filled = cool.mean(axis=0) > 0.5
         n = gap = 0
@@ -64,6 +64,7 @@ class BossReader:
                 gap += 1
                 if gap > 10:
                     break
+        exhausted = glowing and n <= 14              # with a few percent left the empty track glows the same way
         # pink ropes over both bars: the boss cannot be hurt and the stamina cannot be read
         pink = (r[y - 14 : y + 44, x0 : x0 + BAR_WIDTH] > 200) & (np.abs(g - b)[y - 14 : y + 44, x0 : x0 + BAR_WIDTH] < 22) & (g[y - 14 : y + 44, x0 : x0 + BAR_WIDTH] > 95)
         roped = pink[[0, 1, 2, -3, -2, -1]].mean() > 0.35 if pink.shape[0] >= 50 else False

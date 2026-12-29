@@ -17,7 +17,7 @@ import numpy as np
 _RANK = {"#beep": 0, "点你了": 4, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7}
 # How long a call may wait for its turn. 点你了 lets a boss call finish first: that is the one saying where to go.
 _PATIENCE = {"点你了": 1.8}
-FIXED = ["点你了", "全体点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
+FIXED = ["点你了", "全体点名", "队友点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
          "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打", "跳", "转火"]
 
 
@@ -77,6 +77,7 @@ class Voice:
         self._queue: deque[tuple[float, str]] = deque()
         self._wake = threading.Event()
         self._until, self._rank = 0.0, 99
+        self._started, self._playing = 0.0, None
         threading.Thread(target=self._run, name="voice", daemon=True).start()
 
     def _find(self, phrase: str) -> Path | None:
@@ -112,11 +113,13 @@ class Voice:
             self._wake.set()
             time.sleep(0.03)
             return
+        if now < self._until and now - self._started < 0.3 and best[1].startswith("#") and self._playing is not None:
+            self._queue.append(self._playing)        # a beep cut it off before it could be understood: again after it
         self._queue.remove(best)
         path = self._find(best[1])
         if path is None:
             return
         with wave.open(str(path)) as f:
             length = f.getnframes() / f.getframerate()
-        self._until, self._rank = now + length, rank
+        self._until, self._rank, self._started, self._playing = now + length, rank, now, best
         winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)

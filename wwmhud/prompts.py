@@ -50,6 +50,9 @@ class Meaning:
     key: str = ""    # what its wind-up time is remembered by; empty when that time varies
     then: Stage | None = None
     early: float = 0.0   # the hit comes this long before the line is full
+    comes: float | None = None   # the game shows it for a moment only; what it announces comes so long after it appears
+    count: bool = True   # False: how long the line takes says nothing about what to do
+    beep: bool = False   # worth a beep although there is nothing to deflect, dodge or jump
     sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
     doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
 
@@ -79,7 +82,7 @@ class PromptBook:
         """Everything the known prompts can say."""
         out = []
         for entry in self.known.values():
-            for e in (entry, *entry.get("titles", {}).values()):
+            for e in (entry, *entry.get("titles", {}).values(), {**entry, **entry.get("healer", {})}):
                 out.append(e.get("say", e["call"]))
                 while e := e.get("then"):
                     out.append(e.get("say", ""))
@@ -125,12 +128,17 @@ class PromptBook:
                 match = key
         return match
 
-    def explain(self, title: str, text: str, score: float) -> Meaning:
+    def explain(self, title: str, text: str, score: float, healer: bool = False) -> Meaning:
         match = self._find(title, text)
         if match is not None:
             entry, key, sure = self._entry(match, title)
-            then = Stage.of(entry.get("then"))
-            return Meaning(entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""), "" if entry.get("varies") else key, then, entry.get("early", 0.0), sure, not sure)
+            if healer:
+                entry = {**entry, **entry.get("healer", {})}         # some tasks are for one role only
+            return Meaning(
+                entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""),
+                "" if entry.get("varies") else key, Stage.of(entry.get("then")),
+                entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), sure, not sure,
+            )
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)
         for kind, pattern, call in _KEYWORDS:

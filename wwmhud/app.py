@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
 from . import __version__  # noqa: E402
 from .capture import Capture, Shot  # noqa: E402
+from .ranking import Names, is_damage  # noqa: E402
 from .reader import HudReader  # noqa: E402
 from .timers import Banner  # noqa: E402
 from .tracker import Scene, Tracker  # noqa: E402
@@ -87,6 +88,7 @@ class Engine:
         self._next: Shot | None = None
         self._wake = threading.Event()
         self._texts: deque[Banner] = deque()
+        self._meter: tuple | None = None             # the ranking panel and the names of the party, not read yet
         self._text_wake = threading.Event()
         self._spoken: list[tuple[float, str]] = []
         self._told: dict[str, object] = {}
@@ -120,6 +122,9 @@ class Engine:
             if shot.t - self._remembered >= 0.5:
                 self._remembered = shot.t
                 self._remember(shot.t)
+            if reading.meter is not None and self.tracker.members:
+                self._meter = reading.meter, [m.name for m in self.tracker.members if m.name is not None]
+                self._text_wake.set()
             if fresh is not None:
                 self._texts.append(fresh)
                 self._text_wake.set()
@@ -131,6 +136,7 @@ class Engine:
         reader = TextReader()
         reader.read(np.full((60, 600, 3), 90, np.uint8))     # the first call is slow; have it before the fight
         self.log("text recognition ready")
+        names = Names(reader.read)
         open_: list[list] = []                       # [banner, not before, what was logged last]
         while True:
             self._text_wake.wait(0.02 if open_ else None)
@@ -146,6 +152,22 @@ class Engine:
                 except Exception as error:  # noqa: BLE001
                     self.log(f"text error: {type(error).__name__}: {error}")
                     open_.remove(job)
+            if not open_ and self._meter is not None:            # prompts come first
+                meter, self._meter = self._meter, None
+                try:
+                    self._read_ranking(names, *meter)
+                except Exception as error:  # noqa: BLE001
+                    self.log(f"ranking error: {type(error).__name__}: {error}")
+
+    def _read_ranking(self, names: Names, panel, party: list[np.ndarray]) -> None:  # noqa: ANN001
+        if not is_damage(names(panel.title)):
+            return                                   # what was seen on the damage page last stays
+        ranked, members = [names(p) for p in panel.names], [names(p) for p in party]
+        with self.lock:
+            changed = self.tracker.rank(ranked, members)
+        if changed and self.tracker.places != self._told.get("places"):
+            self._told["places"] = self.tracker.places
+            self.log("damage ranking: " + " ".join(f"{i + 1}={p or '-'}" for i, p in enumerate(self.tracker.places)))
 
     def _read_words(self, reader, tight, job: list) -> bool:  # noqa: ANN001
         """Reads a banner at once and again until it is clear which prompt it is. True when there is no more to do."""

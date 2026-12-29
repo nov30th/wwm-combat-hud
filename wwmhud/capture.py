@@ -332,6 +332,8 @@ class Capture:
             area = (x - mx, y - my, width, height)
         self._count += 1
         wanted = {"skills", "prompt"} | ({"buffs", "party"} if self._count % 2 else {"boss"})
+        if self._count % 80 == 1:                    # the ranking changes slowly
+            wanted.add("meter")
         shot = Shot(now, cut_regions(buffer, area, wanted))
         if any(int(r[::16, ::16].max()) > 24 for r in shot.regions.values()):
             self._last_bright = now

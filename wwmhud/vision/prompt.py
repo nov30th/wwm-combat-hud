@@ -28,6 +28,7 @@ class PromptReading:
     burning: bool            # white-hot: the attack is going on
     line_image: np.ndarray   # the instruction
     title_image: np.ndarray
+    low: bool = False        # it stands lower, under a bar of the boss's own
 
 
 class PromptReader:
@@ -108,4 +109,5 @@ class PromptReader:
             burning=bool(burning),
             line_image=frame[cy + 70 : cy + 140, max(0, cx - 470) : cx + 471].copy(),
             title_image=frame[cy - 106 : cy - 24, max(0, cx - 240) : cx + 241].copy(),
+            low=cy > sum(LINE_Y) / 2,
         )

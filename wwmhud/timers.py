@@ -68,6 +68,7 @@ class SkillTimer:
         self.follow_seen = -1e9
         self.ready_at: float | None = None
         self.seen = False
+        self._read_at = -1e9
         self._longest = 0.0                        # of the cooldown now running
         # For how long after the cast a second press works, when that is a fixed time. Counted from the
         # cooldown itself, so it needs no reading of the small border round the icon.
@@ -99,6 +100,7 @@ class SkillTimer:
             self.drawing = r.drawing
 
     def update(self, r: SlotReading, t: float) -> None:
+        self._read_at = t
         if r.state == "cooldown" and r.number is not None:
             self.follow_seen = -1e9                 # a number on the icon: the second press is used or gone
             fresh = t - self.lit_at < 0.8 and not self.end.known
@@ -161,6 +163,8 @@ class SkillTimer:
             return "again", max(left, 0.0)
         if left > 0.05:
             return "cooldown", left
+        if self.end.known and self.dark_since is not None and not self.blocked and t - self._read_at < 0.3:
+            return "cooldown", 0.0                   # over, but the icon stays dark: maybe there is no energy for it
         if self.end.known and self.ready_at is None and self.end.high is not None and self._longest > 2.5:
             self.ready_at = (self.end.low + self.end.high) / 2
         if self.blocked:
@@ -313,12 +317,24 @@ class Banner:
                 speed = float(np.median(slopes))
                 low, high = np.percentile(slopes, [20, 80])
                 steady = high - low < 0.5 * speed or self.speed_known
+                if speed > 0.02 and steady and self.remembered and abs(speed * self.remembered - 1) < 0.15:
+                    # it runs as always: then its place is a steadier clock than its speed, a pixel or two per picture
+                    self.full_at, self.speed_known = float(np.median(a[:, 0] + self.remembered * (1 - a[:, 1]))), True
+                    return
                 if speed > 0.02 and steady:
                     offset = float(np.median(a[:, 1] - speed * a[:, 0]))
                     self.full_at, self.speed_known = (1.0 - offset) / speed, True
                     return
         if not self.speed_known and self.remembered:
-            self.full_at = self.started + self.remembered
+            self.full_at = self._expected(t)
+
+    def _expected(self, t: float) -> float:
+        """When a line of known length is full. It may have been running already when it was first seen, for example
+        after a revival; the flash at the start of a prompt never lasts three pictures."""
+        last = [b for _, b in self.points[-3:]]
+        if last and min(last) > (0.25 if len(last) == 3 else 0.4) and self.burning_since is None:
+            return t + self.remembered * (1 - last[-1])
+        return self.started + self.remembered
 
     @property
     def hit_at(self) -> float | None:
@@ -436,7 +452,7 @@ class BannerTracker:
         """Called once the text is known: a prompt seen before gets its countdown at once."""
         b.remembered = self.memory.get(b.key)
         if b.remembered and not b.speed_known and b.burning_since is None:
-            b.full_at = b.started + b.remembered
+            b.full_at = b._expected(b.last_seen)
 
     def leftover(self, t: float) -> Banner | None:
         """A prompt pushed off the screen by the next one whose time is not up yet."""

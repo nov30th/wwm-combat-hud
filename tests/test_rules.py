@@ -167,7 +167,7 @@ def test_three_sweeps_are_counted_one_by_one(tracker):
     calls = list(dict.fromkeys(call for _, call, _ in shown if call))
     assert calls[-3:] == ["跳水柱 共三次", "跳第二次", "跳第三次"]
     assert [round(at - 4.8, 1) for at, what in said if what == "#beep"] == pytest.approx([2.8, 5.8, 9.4], abs=0.2)
-    assert [call for age, call, _ in shown if 15.8 < age < 16.6][-1] == "跳第三次"      # not back to the first
+    assert {call for age, call, _ in shown if 15.8 < age < 16.6} <= {"跳第三次", None}      # not back to the first
 
 
 def test_a_long_attack_that_is_broken_off_is_not_counted_on(tracker):
@@ -357,6 +357,173 @@ def test_a_few_percent_left_is_close_to_a_break_but_not_a_break(tracker, monkeyp
     assert near == [pytest.approx(11.9, abs=0.4)]                         # about 8 s ahead, not half a minute
     assert [w for at, w in said if near[0] < at < 20] == []              # no 补伞 in between
     assert [w for at, w in said if 20 <= at < 27] == ["丢伞"]
+
+
+def bars(tracker, start, seconds, full=False, **bar):
+    """Some seconds of a boss bar, read fifteen times a second; returns the calls on the screen and what was said."""
+    from wwmhud.vision.boss import BossReading
+
+    shown, said = [], []
+    for i in range(int(seconds * 15)):
+        t = start + i / 15
+        b = BossReading(**{"health": 0.5, "exhausted": False, **bar}) if bar else None
+        tracker.hud_seen = t                         # the skills are on the screen
+        tracker.update(reading(t, boss=b, boss_read=True))
+        said += [w for _, w in tracker.take_sounds()]
+        alert = tracker.scene(t).alert
+        shown.append((alert.call, alert.text, alert.left) if full and alert else alert.call if alert else None)
+    return shown, said
+
+
+def test_a_single_wrong_picture_is_no_warning(tracker, monkeypatch):
+    monkeypatch.setattr(type(tracker), "_healer", property(lambda self: True))
+    bars(tracker, 100, 1, stamina=0.5)
+    assert bars(tracker, 101, 0.1, stamina=0.0) == ([None], [])
+    shown, said = bars(tracker, 101.1, 3, stamina=0.5)
+    assert set(shown) == {None} and said == []
+
+
+def test_ropes_and_a_vanished_bar_take_the_warning_back(tracker, monkeypatch):
+    monkeypatch.setattr(type(tracker), "_healer", property(lambda self: True))
+    assert bars(tracker, 100, 2, stamina=0.03)[0][-1] == "快气竭"
+    assert set(bars(tracker, 102, 3, stamina=None, health=None, locked=True)[0]) == {None}
+    assert bars(tracker, 105, 2, stamina=0.03)[0][-1] == "快气竭"
+    assert bars(tracker, 107, 3)[0][-1] is None      # the boss is gone
+
+
+def test_the_umbrella_is_counted_through_the_whole_break(tracker, monkeypatch):
+    """Twelve seconds with a full throw; put it up again when the tenth hit has landed, not in the middle."""
+    monkeypatch.setattr(type(tracker), "_healer", property(lambda self: True))
+    bars(tracker, 100, 1, stamina=0.1)
+    empty = {"stamina": 0.0, "exhausted": True}
+    shown, said = bars(tracker, 101, 2, full=True, **empty)
+    assert shown[-1][0] == "丢伞" and shown[-1][2] == pytest.approx(10.0, abs=0.2) and "丢伞" in said
+    for hits in range(1, 10):
+        shown, said = bars(tracker, 103 + (hits - 1) * 0.6, 0.6, full=True, hits=hits, **empty)
+        assert shown[-1][0] == "丢伞" and f"{hits}/10" in shown[-1][1] and said == []
+    shown, said = bars(tracker, 108.4, 1, full=True, hits=10, **empty)
+    assert shown[-1][0] == "补伞" and said == ["补伞"] and shown[-1][2] == pytest.approx(3.6, abs=0.2)
+    assert bars(tracker, 109.4, 4, **empty)[0][-1] is None
+
+
+def test_the_low_sound_is_only_late_never_lost(tracker):
+    def hurt(start, seconds, health):
+        said = []
+        for i in range(int(seconds * 15)):
+            t = start + i / 15
+            tracker.update(reading(t, boss=BossReading(0.5, 0.5, False), boss_read=True, party=raid(health)))
+            said += [(round(t - start), w) for _, w in tracker.take_sounds() if w == "#low"]
+        return said
+
+    from wwmhud.vision.boss import BossReading
+
+    hurt(100, 1, 1.0)
+    assert hurt(101, 3, 0.1) == [(1, "#low")] and hurt(104, 4, 1.0) == []
+    assert hurt(108, 8, 0.1) == [(6, "#low")]        # held back by the gap at first, but they are still nearly dead
+
+
+@pytest.mark.parametrize("me,what", [(False, "队友点名"), (True, "全体点名")])
+def test_everybody_means_me_too(tracker, me, what):
+    from wwmhud.vision.boss import BossReading
+    from wwmhud.vision.party import MemberReading
+
+    name, said = np.zeros((40, 200, 3), np.uint8), []
+    for i in range(20):
+        party = [MemberReading(name=name, health=1.0, down=False, marked=k > 0 or me, me=k == 0, role="healer") for k in range(5)]
+        tracker.update(reading(100 + i / 15, boss=BossReading(0.5, 0.5, False), boss_read=True, party=party))
+        said += [w for _, w in tracker.take_sounds()]
+    assert said == [what]
+
+
+def test_a_mark_on_somebody_else_waits_for_the_end_of_a_reaction(tracker):
+    from wwmhud.reader import HudReading
+    from wwmhud.vision.boss import BossReading
+    from wwmhud.vision.party import MemberReading
+    from wwmhud.vision.prompt import PromptReading
+
+    letters, name, said = np.zeros((70, 940, 3), np.uint8), np.zeros((40, 200, 3), np.uint8), []
+    letters[20:50, 200:700:7] = 255
+    for i in range(6 * 15):
+        t, age = 100 + i / 15, i / 15
+        party = [MemberReading(name=name, health=1.0, down=False, marked=k == 1 and age > 0.5, me=k == 0) for k in range(5)]
+        prompt = PromptReading("gold", min(1.0, age / 2.95), False, letters, letters) if age < 3.2 else None
+        fresh = tracker.update(HudReading(t, prompt=prompt, prompt_read=True, party=party, boss=BossReading(0.5, 0.5, False), boss_read=True))
+        if fresh is not None:
+            tracker.set_text(fresh, "童儿追", "躲避布娃娃！还童曲可吸引布娃娃！", 1.0, t)
+        said += [(round(age, 1), w) for _, w in tracker.take_sounds()]
+    assert [w for _, w in said] == ["躲娃娃", "#beep", "2号点名"] and said[-1][0] > 2.9
+
+
+def test_a_healer_gets_his_own_part_of_a_task():
+    line = ("母子连心", "治疗布娃娃！还童曲可吸引布娃娃！", 1.0)
+    assert "按G" in BOOK.explain(*line, healer=True).say and "别按G" in BOOK.explain(*line).say
+    line = ("鼓儿响", "奏响还童曲，变身孩童敲击大鼓！", 1.0)
+    assert BOOK.explain(*line).say == "敲鼓" and BOOK.explain(*line, healer=True).say == "让队友敲鼓"
+    assert BOOK.explain(*line, healer=True).key == BOOK.explain(*line).key
+    assert {"让队友敲鼓", "去场边，按G引娃娃"} <= set(BOOK.phrases())
+
+
+def test_good_to_know_does_not_push_aside_what_has_to_be_done(tracker, monkeypatch):
+    """The drum is no work for the healer, and it appears while he still has four seconds to save the doll."""
+    from wwmhud.reader import HudReading
+    from wwmhud.vision.boss import BossReading
+    from wwmhud.vision.prompt import PromptReading
+
+    monkeypatch.setattr(type(tracker), "_healer", property(lambda self: True))
+    doll, drum = np.zeros((70, 940, 3), np.uint8), np.zeros((70, 940, 3), np.uint8)
+    doll[20:50, 200:700:7], drum[20:50, 100:400:11] = 255, 255
+    seen = {}
+    for i in range(int(20 * 15)):
+        age = i / 15
+        first = age < 16.5
+        reach = min(1.0, age / 9.95) if first else (age - 16.5) / 9.7
+        fresh = tracker.update(HudReading(100 + age, prompt=PromptReading("gold", reach, first and age > 9.95, doll if first else drum, doll if first else drum), prompt_read=True, boss=BossReading(0.5, 0.5, False), boss_read=True))
+        if fresh is not None:
+            words = ("母子连心", "治疗布娃娃！还童曲可吸引布娃娃！") if first else ("鼓儿响", "奏响还童曲，变身孩童敲击大鼓！")
+            tracker.set_text(fresh, *words, 1.0, 100 + age)
+        s = tracker.scene(100 + age)
+        seen[round(age, 1)] = (s.alert.call if s.alert else None, s.side)
+    assert seen[5.0][0] == "去场边 按G引娃娃" and seen[15.0][0] == "娃娃加满血"
+    assert {seen[a][0] for a in seen if 16.4 < a < 20} == {"娃娃加满血"}          # not even while the new words are read
+    assert "让队友敲鼓" in seen[18.0][1]          # without a number: its line says nothing about what to do
+
+
+def test_a_prompt_shown_for_a_moment_announces_what_comes_later(tracker):
+    shown, said = play(tracker, "盅里乾坤", "击倒骰盅解救队友！", wind_up=20.0, burn=0.0, until=12.0, seen=lambda age: age < 0.8)
+    assert [w for _, w in said] == ["骰盅要落下", "打骰盅"] and said[1][0] == pytest.approx(6.0, abs=0.1)
+    calls = {round(age): (call, left) for age, call, left in shown}
+    assert calls[3][1] == pytest.approx(3.0, abs=0.6) and calls[8][0] == "打骰盅" and calls[12][0] is None
+
+
+def test_a_prompt_first_seen_halfway_is_not_counted_from_the_start(tracker):
+    """After a revival the line of 连卸四下 stood at 83 % already."""
+    def tail(tracker, first, start):
+        from wwmhud.reader import HudReading
+        from wwmhud.vision.boss import BossReading
+        from wwmhud.vision.prompt import PromptReading
+
+        letters, out, said = np.zeros((70, 940, 3), np.uint8), [], []
+        letters[20:50, 200:700:7] = 255
+        for i in range(12):
+            t, reach = start + i / 30, first + i / 30 / 2.95
+            tracker.update(HudReading(t, prompt=PromptReading("gold", min(1.0, reach), reach >= 1, letters, letters), prompt_read=True, boss=BossReading(0.9, 0.9, False), boss_read=True))
+            if i == 2:                                   # the words take a moment
+                tracker.set_text(tracker.banners.current, "音断肠", "当心巨斧连续攻击，及时卸去首领攻势！", 1.0, t)
+            said += [w for _, w in tracker.take_sounds()]
+            alert = tracker.scene(t).alert
+            out.append((reach, alert.left if alert else None))
+        return out, said
+
+    out, _ = tail(tracker, 0.60, 100.0)
+    assert out[4][1] == pytest.approx((1 - out[4][0]) * 2.95 - 0.4, abs=0.15)
+    _, said = tail(tracker, 0.92, 200.0)
+    assert "连卸四下" not in said                        # it is over before anybody has understood the words
+
+
+def test_a_call_leaves_with_the_hit(tracker):
+    shown, _ = play(tracker, "声泣血", "当心巨斧砸地攻击，及时卸去首领攻势！", wind_up=2.55, burn=0.0, until=6.0, seen=lambda age: True)
+    from_hit = [age - 2.55 for age, call, _ in shown if call]
+    assert 0.3 < max(from_hit) < 0.7
 
 
 def test_marks_in_a_raid_are_shown_by_name(tracker):

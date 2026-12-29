@@ -2,6 +2,7 @@
   "qianshi":     {"name": "千莳余响", "length": 60, "key": true},
   "zengshang":   {"name": "增伤·霖", "length": 12, "key": true},
   "mianxu":      {"name": "袖剑·免蓄", "length": 5, "key": true},
+  "wuxiang":     {"name": "无相金身", "length": 10, "key": true},
   "clock":       {"name": "免蓄冷却", "length": 20},
   "yishui":      {"name": "易水", "length": 12, "full": 5, "quiet_above": 4},
   "drop":        {"name": "养心", "length": 10, "full": 6, "hide": true},

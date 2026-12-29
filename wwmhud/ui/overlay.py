@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..capture import Rect
-from ..layout import REF_H, REF_W
+from ..layout import LINE_Y, REF_H, REF_W
 from ..tracker import Scene
 from . import paint
 
@@ -21,6 +21,8 @@ PANELS: dict[str, tuple[tuple[int, int, int, int], Callable[[QPainter, Scene], N
     "party": (paint.PARTY, paint.party, "队伍"),
 }
 
+
+LOWER = LINE_Y[1] - LINE_Y[0]
 
 _user = ctypes.WinDLL("user32", use_last_error=True)
 _user.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -71,7 +73,9 @@ class Panel(QWidget):
         unit = h / REF_H
         rx, ry, rw, rh = self.rect4k
         cx = x + w / 2 + (rx + rw / 2 - REF_W / 2 + self.offset[0]) * unit
-        cy = y + (ry + rh / 2 + self.offset[1]) * unit
+        # with a second bar of the boss the game's words stand lower: never cover them
+        lower = LOWER if self.name == "alert" and self.scene is not None and self.scene.low else 0
+        cy = y + (ry + rh / 2 + self.offset[1] + lower) * unit
         self.unit, self.factor = unit, unit * scale
         size = round(rw * self.factor), round(rh * self.factor)
         spot = round(cx - size[0] / 2), round(cy - size[1] / 2), *size

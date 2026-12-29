@@ -36,6 +36,17 @@ def shots():
     return regions
 
 
+def test_the_call_panel_never_covers_the_games_own_words(program):
+    from wwmhud.tracker import Scene
+
+    panel, places = program.panels["alert"], []
+    for low in (False, True):
+        panel.show_scene(Scene(0.0, low=low))
+        panel.place((0, 0, 3840, 2160), 1.0)
+        places.append(panel.y())
+    assert places[0] > 575 and places[1] > 775      # where the instruction ends, at either height
+
+
 def test_a_second_of_fight_end_to_end(program):
     from wwmhud.capture import Shot
 
@@ -49,7 +60,7 @@ def test_a_second_of_fight_end_to_end(program):
     assert scene.visible
     q = next(c for c in scene.cells if (c.group, c.key) == ("hand0", "Q"))
     assert q.state == "cooldown" and 5.5 < q.left < 8
-    assert scene.alert is not None and scene.alert.call == "首领点数 卸势"
+    assert scene.alert is not None and scene.alert.call == "去首领点数的地 卸"
     assert [r.number for r in scene.party if r.marked_for is not None] == [5]
     assert "点名：5号" in scene.side
     assert all(p.isVisible() for p in program.panels.values())

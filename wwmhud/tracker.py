@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .prompts import Meaning, PromptBook, Stage
+from .ranking import places
 from .reader import HudReading
 from .timers import Banner, BannerTracker, BuffTimer, SkillTimer
 from .vision.buffs import shape_of
@@ -28,6 +29,9 @@ SECOND_PRESS = 3.1
 SAME_ICON = 0.88
 
 TIMED = ("parry", "dodge", "jump")      # the moment matters: a beep one second before
+
+# A break lasts 10 s, and 0.2 s more for every hit of the thrown umbrella, ten at most. Five breaks at 60 fps: 12.0 s.
+BREAK, PER_HIT, HITS = 10.0, 0.2, 10
 
 
 @dataclass
@@ -90,6 +94,8 @@ class Row:
     me: bool
     name: np.ndarray | None
     role: str = ""
+    place: int | None = None            # in the damage ranking
+    first: bool = False                 # of those who are down the one with the most damage
 
 
 @dataclass
@@ -106,6 +112,7 @@ class Scene:
     stamina: float | None = None
     exhausted_for: float | None = None
     held_since: float = -1e9            # last weapon swap
+    low: bool = False                   # the game's prompts stand lower than usual, so ours do as well
 
 
 class _Hand:
@@ -125,6 +132,7 @@ class _Member:
         self.down_since: float | None = None
         self.low_since: float | None = None
         self.me = False
+        self.warmth = 0.0                        # how orange his name is
         self.name: np.ndarray | None = None
         self.role = ""
 
@@ -157,7 +165,9 @@ class Tracker:
         self.page = 0
         self.buffs: dict[str, BuffTimer] = {}
         self.buffs_seen_at = -1e9
+        self._no_buffs_since: float | None = None
         self.banners = BannerTracker()
+        self.low = False
         # wind-ups measured on recordings; the live line still corrects them within half a second
         self.banners.memory.update(self.book.windups())
         self.meanings: dict[int, Meaning] = {}
@@ -168,21 +178,26 @@ class Tracker:
         self._called: dict[int, str] = {}                   # what was said for a prompt
         self.members: list[_Member] = []
         self.party_seen = -1e9
+        self.places: list[int | None] = []                  # damage ranking, in the order of the party list
+        self.called: list[str] = []                         # their names
         self.dew: float | None = None
+        self._dew_fell: float | None = None
         self.stamina: float | None = None
         self.exhausted_since: float | None = None
         self._recovered = 0
         self._glow = 0
         self._glow_since, self._stamina_before = 0.0, 1.0
         self.near_since: float | None = None                # next to no stamina left
+        self._few = 0                                       # pictures in a row that said so
         self._step, self._step_since = "", -1e9
         self.boss_seen = self.hurt_at = self.prompt_seen = -1e9
         self.boss_health = 1.0
         self.hud_seen = -1e9
         self.umbrella_missing_since: float | None = None
         self._nagged = False
-        self._low_before = 0
+        self._told_low = False
         self._out_now, self._out_changed = False, -1e9
+        self.hits, self._hit_at = 0, -1e9                   # of the umbrella thrown in this break
         self._break_id: float | None = None
         self._had_in_hand = self._break_done = False
         self.sounds: deque[tuple[float, str]] = deque()
@@ -243,6 +258,8 @@ class Tracker:
             self._party(r.party, r.t)
         if r.prompt_read:
             fresh = self.banners.update(r.prompt, r.t)
+            if r.prompt is not None:
+                self.low = r.prompt.low
             on = self.banners.current
             if r.prompt is not None and on is not None and on.id in self.meanings and self.meanings[on.id].sure:
                 self.prompt_seen = r.t
@@ -253,7 +270,7 @@ class Tracker:
     def set_text(self, banner: Banner, title: str, text: str, score: float, t: float, final: bool = True) -> bool:
         """Takes what was read. While it is not `final`, doubtful words are shown but not spoken: they may still be
         fading in or be covered. May be called again with a better reading. True when nothing is left to learn."""
-        meaning = self.book.explain(title, text, score)
+        meaning = self.book.explain(title, text, score, self._healer)
         old = self.meanings.get(banner.id)
         if old is not None and (old.sure or not meaning.sure):
             meaning = old                            # nothing better than before
@@ -262,7 +279,9 @@ class Tracker:
             if not self._learn(banner, title, meaning):
                 return True                          # it was the prompt before, seen again
         phase, left = banner.status(t)
-        useful = t - banner.started < 2.0 or (phase == "windup" and left is not None and left > 1.0)
+        # not when it is over in a moment: after a revival a prompt may be seen first when its line is nearly full
+        late = phase == "windup" and len(banner.points) >= 2 and min(b for _, b in banner.points[-2:]) > 0.9
+        useful = (t - banner.started < 2.0 and not late) or (phase == "windup" and left is not None and left > 1.0)
         ready = meaning.sure or final or not meaning.doubt
         if ready and self._called.get(banner.id) != meaning.say:         # also when it turns out to be another one
             self._called[banner.id] = meaning.say
@@ -288,7 +307,10 @@ class Tracker:
         self.meanings[banner.id], banner.early = meaning, meaning.early
         if self._staged is banner:
             self._staged = None                      # belonged to the earlier reading
-        if meaning.then is not None:
+        if meaning.comes:
+            stage = Stage(meaning.kind, meaning.call, "", meaning.tip, meaning.comes, then=meaning.then)
+            self.follow, self._landed[banner.id] = Follow(stage, banner, banner.started), stage
+        elif meaning.then is not None:
             self._staged = banner
         return True
 
@@ -319,6 +341,17 @@ class Tracker:
             if over or self._broken_off(f, t) or not self._fighting(t):
                 self.follow = None
 
+    def _struck(self, b: Banner, t: float) -> bool:
+        """Its attack is over although the game still shows it, and nothing comes after it."""
+        if b.id in self._landed:
+            return self.follow is None and self._landed[b.id].after is not None
+        if b.hit_at is None:
+            return False
+        if b.burning_since is not None:
+            return b.over_at is not None and t > b.over_at + 0.35
+        full = b.early > 0 or (b.points and b.points[-1][1] > 0.9)
+        return bool(full) and t > b.hit_at + 0.5
+
     def _broken_off(self, f: Follow, t: float) -> bool:
         """The game took its prompt away long before a long attack should be over."""
         b = f.banner
@@ -335,7 +368,11 @@ class Tracker:
             return                                   # a loading bar or a light menu page, not a weapon
         self.hud_seen = t
         if s.dew is not None:
-            self.dew = s.dew
+            # the drops fade while weapons are swapped; the skill that uses them up takes three at once
+            fell = self.dew is not None and s.dew < self.dew - 0.5
+            self._dew_fell = (self._dew_fell or t) if fell else None
+            if not fell or t - self._dew_fell > 0.3:
+                self.dew, self._dew_fell = s.dew, None
         if not known:
             self._new_hand.append(s.hand)
             steady = len(self._new_hand) >= 5 and float(self._new_hand[-1] @ self._new_hand[-4]) > 0.97
@@ -372,8 +409,12 @@ class Tracker:
                 timer.update(s.slots[name], t)
 
     def _buffs(self, readings: list, t: float) -> None:
-        if readings:
-            self.buffs_seen_at = t
+        if readings or t - self.hud_seen > 0.3:
+            self._no_buffs_since = None
+        elif self._no_buffs_since is None:
+            self._no_buffs_since = t
+        if readings or (self._no_buffs_since is not None and t - self._no_buffs_since > 0.5):
+            self.buffs_seen_at = t                   # with the skills on the screen an empty row is really empty
         for r in readings:
             scores = np.array([shape @ r.shape for shape in self.icon_shapes])
             best = int(scores.argmax()) if len(scores) else -1
@@ -409,8 +450,17 @@ class Tracker:
 
     def _boss(self, b, t: float) -> None:
         if b is None:
+            if t - self.boss_seen > 1:               # what was nearly empty then says nothing any more
+                self.near_since, self._few = None, 0
+            if t - self.boss_seen > 3:               # it died while it was exhausted
+                self.exhausted_since = None
             return
-        self.boss_seen, self.boss_health = t, b.health
+        self.boss_seen = t
+        if b.health is not None:
+            self.boss_health = b.health
+        if b.locked:                                 # it can be neither hurt nor exhausted now
+            self.near_since, self._few, self._glow = None, 0, 0
+            return
         if b.exhausted:
             if self._glow == 0:
                 self._glow_since = t
@@ -428,11 +478,19 @@ class Tracker:
                 self._recovered += 1
                 if self._recovered >= 2:
                     self.exhausted_since = None
+        if self.exhausted_since is None:
+            self.hits = 0
+        elif b.hits > self.hits:
+            self.hits, self._hit_at = b.hits, t
         # five percent are about seven seconds; ten were anything from nine to thirty-six
-        if b.exhausted or self.exhausted_since is not None or (b.stamina is not None and b.stamina > 0.07):
+        if self.exhausted_since is not None or (not b.exhausted and b.stamina is not None and b.stamina > 0.07):
             self.near_since = None
         elif b.stamina is not None and b.stamina < 0.05:
-            self.near_since = self.near_since or t
+            self._few += 1
+            if self._few >= 3:                       # a single picture may be wrong
+                self.near_since = self.near_since or t
+        if b.exhausted or b.stamina is None or b.stamina >= 0.05:
+            self._few = 0
         if b.stamina is not None and (not b.exhausted or self.exhausted_since is not None):
             self.stamina = b.stamina if self.stamina is None or abs(b.stamina - self.stamina) < 0.2 else 0.5 * (self.stamina + b.stamina)
 
@@ -444,6 +502,7 @@ class Tracker:
             if self.members and self._party_doubt < 6:
                 return
             self.members = [_Member() for _ in readings]
+            self.places, self.called = [], []
         self._party_doubt = 0
         self.party_seen = t
         for m, r in zip(self.members, readings):
@@ -452,11 +511,11 @@ class Tracker:
                 m.health = r.health
             if r.me is not None:
                 m.me = r.me
-            else:
+            elif r.sure and not r.marked:            # the red of a mark tints the names as well
                 colour = r.name.astype(np.int16)
                 ink = colour.max(axis=2) > 170
                 if ink.sum() > 60:
-                    m.me = bool(np.median(colour[ink][:, 2] - colour[ink][:, 0]) > 55)
+                    m.warmth += 0.2 * (float(np.median(colour[ink][:, 2] - colour[ink][:, 0])) - m.warmth)
             if r.down:
                 m.down_since = m.down_since or t
             elif r.sure:
@@ -471,6 +530,22 @@ class Tracker:
             m.low_since = (m.low_since or t) if hurt else None
             if m.health < 0.9 or m.down_since is not None:
                 self.hurt_at = t
+        if all(r.me is None for r in readings):      # only the player's own name is orange
+            warmest = max(self.members, key=lambda m: m.warmth)
+            for m in self.members:
+                m.me = m is warmest and m.warmth > 40
+
+    def rank(self, ranked: list[str], members: list[str]) -> bool:
+        """Takes the names in the damage panel, first place first, and those of the party, empty where one could not be
+        read: the row of a fallen player is dark. True when the ranking has changed."""
+        if len(members) != len(self.members):
+            return False
+        self.called = [new or old for new, old in zip(members, self.called or [""] * len(members))]
+        found = places(ranked, self.called)
+        if sum(p is not None for p in found) < 2 or found == self.places:
+            return False
+        self.places = found
+        return True
 
     # ---- facts used by the rules -----------------------------------------------------------------
 
@@ -506,6 +581,14 @@ class Tracker:
         meaning = self.meanings.get(b.id)
         return self._engaged(t) or self._grouped(t) or (meaning is not None and meaning.sure)
 
+    def _fallen(self, t: float) -> list[int]:
+        return [i for i, m in enumerate(self.members) if m.down_since is not None and t - m.down_since > 0.5 and not m.me]
+
+    def _first_to_revive(self, t: float) -> int | None:
+        """Of the team-mates who are down the one with the most damage."""
+        place = self.places if len(self.places) == len(self.members) else [None] * len(self.members)
+        return min(self._fallen(t), key=lambda i: (place[i] or 99, i), default=None)
+
     def _alive(self) -> bool:
         me = next((m for m in self.members if m.me), None)
         return me is None or me.down_since is None
@@ -523,30 +606,35 @@ class Tracker:
     def _voice(self, t: float) -> None:
         if not self._fighting(t) or not self._alive():
             return
+        if t - max(self.hud_seen, self.party_seen, self.boss_seen, self.prompt_seen) > 1:
+            return                                   # the screen of a fallen player, a film, a loading picture
         marked = [i for i in self._marked(t) if not self.members[i].announced]
+        if len(marked) in (1, 2) and self._reacting(t) and not any(self.members[i].me for i in marked):
+            marked = []                              # somebody else: as soon as the hit is over
         if marked:
             for i in marked:
                 self.members[i].announced = True
             if any(self.members[i].me for i in marked):
-                self._say("点你了", t, gap=2)
+                self._say("全体点名" if len(marked) >= 3 and len(self.members) <= 5 else "点你了", t, gap=2)
             elif len(self.members) > 5:
                 pass                                # ten players: the red frame shows it, only your own is called out
             elif len(marked) >= 3:
-                self._say("全体点名", t, gap=4)
+                self._say("队友点名", t, gap=4)      # everybody but the player
             else:
-                self._say(f"{marked[0] + 1}号点名", t, gap=2)
-        low = sum(m.low_since is not None and t - m.low_since >= 1.0 for m in self.members)
-        many = self._many
-        if low >= many and self._low_before < many:
-            self._say("#low", t, gap=12)             # only when it gets bad, not while it stays bad
-        self._low_before = low
+                self._say(f"{marked[0] + 1}号点名", t, gap=20)       # the frame shows it all the time
+        low = sum(m.low_since is not None and t - m.low_since >= 0.5 for m in self.members) if t - self.party_seen < 1 else 0
+        if low < self._many:
+            self._told_low = False
+        elif not self._told_low and t - self._said.get("#low", -1e9) >= 12:
+            self._told_low = True                    # only when it gets bad, not while it stays bad
+            self._say("#low", t, gap=12)
         b = self.banners.current
         if b is not None and b.id not in self._beeped:
             phase, left = b.status(t)
             meaning = self.meanings.get(b.id)
             then = meaning.then if meaning is not None else None
             # the full line is the moment that counts, or the one from which on the ground kills
-            timed = meaning is not None and (meaning.kind in TIMED or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
+            timed = meaning is not None and (meaning.kind in TIMED or meaning.beep or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
             if phase == "windup" and left is not None and left <= 1.0 and timed:
                 self._beeped.add(b.id)
                 self._say("#beep", t, gap=0.3)
@@ -563,17 +651,27 @@ class Tracker:
                 self._say(step, t, gap=15)
         elif self.near_since is not None and t - self.near_since > 0.2 and self._healer:
             self._say("快气竭了", t, gap=45)
+        if t - self.hud_seen > 1:
+            self.umbrella_missing_since = None       # the skills were gone: start counting when they are back
         if self._healer and t - self.hud_seen < 0.6 and t - self.buffs_seen_at < 0.6:
-            busy = self.near_since is not None or (self.exhausted_since is not None and self._break_step(t) != "补伞")
+            little = self.stamina is not None and self.stamina < 0.15      # it would have to come back at once
+            busy = self.near_since is not None or little or (self.exhausted_since is not None and self._break_step(t) != "补伞")
             if self._umbrella_out(t) or busy:
                 self.umbrella_missing_since, self._nagged = None, False
             else:
                 self.umbrella_missing_since = self.umbrella_missing_since or t
                 # and not while everybody still waits for the start
-                quiet = self.banners.current is None and self.follow is None and self.boss_health < 0.995
+                quiet = self.banners.current is None and self.follow is None and 0.03 < self.boss_health < 0.995
                 if t - self.umbrella_missing_since > 8 and not self._nagged and quiet:
                     self._say("补伞", t, gap=60)
                     self._nagged = True
+
+    def _reacting(self, t: float) -> bool:
+        """Something has to be deflected, dodged or jumped within moments."""
+        b = self.banners.current
+        meaning = self.meanings.get(b.id) if b is not None else None
+        phase, left = b.status(t) if b is not None else ("", None)
+        return meaning is not None and meaning.kind in TIMED and phase == "windup" and left is not None and left < 3
 
     def _break_step(self, t: float) -> str:
         """What a healer should do with the umbrella while the boss is exhausted."""
@@ -582,6 +680,8 @@ class Tracker:
         gone = t - self.exhausted_since
         if not self._healer:
             return "气竭" if gone < 8 else ""
+        if not self._alive() or t - self.hud_seen > 1.5:
+            return ""                                # on the ground or held: nothing can be thrown
         out = self._umbrella_out(t)
         if out != self._out_now:
             self._out_now, self._out_changed = out, t
@@ -592,11 +692,36 @@ class Tracker:
             self._had_in_hand = True
         if settled and out and self._had_in_hand:
             self._break_done = True                  # thrown (or the player decided otherwise) and put back up
-        if self._break_done or gone > 10.5 or (out and self._had_in_hand):
+        if self._break_done or gone > BREAK + PER_HIT * HITS or (out and self._had_in_hand):
             return ""
-        if gone > 7.5:
+        # done with ten hits, or let go earlier; and too late to begin when it could not be finished any more
+        thrown = self.hits >= HITS or (self.hits and t - self._hit_at > 1.2)
+        if thrown or (not self.hits and gone > 8.5):
             return "" if out else "补伞"
-        return "收伞" if out else "丢伞"
+        return "收伞" if out and not self.hits and not self._coming_back(t) else "丢伞"
+
+    def _umbrella_skill(self, key: str) -> SkillTimer | None:
+        return next((h.skills[key] for h in self.hands if h.role == "umbrella"), None)
+
+    def _coming_back(self, t: float) -> bool:
+        """Both umbrella skills call it in; its buff goes half a second later."""
+        return any(s is not None and s.status(t)[0] == "cooldown" and t - s.lit_at < 1 for s in map(self._umbrella_skill, "QE"))
+
+    def _break_left(self, t: float) -> float:
+        gone = t - self.exhausted_since
+        # a healer's throw is counted on until it is too late for it
+        hits = HITS if self._healer and (self._break_step(t) in ("收伞", "丢伞")) else self.hits
+        return max(0.0, BREAK + PER_HIT * hits - gone)
+
+    def _break_hint(self, step: str, t: float) -> str:
+        if step == "丢伞" and self.hits:
+            return f"按住别松  {self.hits}/{HITS}"
+        tab = "先按 TAB，" if self.held is not None and self.held.role == "fan" else ""
+        q = self._umbrella_skill("Q")                # makes everybody hit harder for as long as a break lasts
+        quick = q is not None and q.status(t)[0] == "ready" and self._break_left(t) > 6
+        if step == "收伞":
+            return tab + ("放伞Q（会自动收伞），再长按重击" if quick else "按伞E收回，再长按重击")
+        return {"丢伞": tab + ("先放伞Q，再长按重击" if quick else "手持伞，长按重击"), "补伞": "伞E 重新放出", "气竭": "首领虚弱，集中输出"}.get(step, "")
 
     def take_sounds(self) -> list[tuple[float, str]]:
         out = list(self.sounds)
@@ -614,14 +739,18 @@ class Tracker:
         # a loading screen, a menu or a film takes everything away at once, and so does this
         if t - max(self.hud_seen, self.boss_seen, self.party_seen, self.prompt_seen) > 0.8:
             s.visible = False
-        s.dew, s.stamina, s.held_since = self.dew, self.stamina, self._hand_since
+        s.dew, s.stamina, s.held_since, s.low = self.dew, self.stamina, self._hand_since, self.low
         s.exhausted_for = t - self.exhausted_since if self.exhausted_since is not None else None
         s.cells = self._cells(t)
         s.chips = self._chips(t)
+        place = self.places if len(self.places) == len(self.members) else [None] * len(self.members)
         s.party = [
-            Row(i + 1, m.health, (t - m.marked_since) if i in self._marked(t) and m.marked_since is not None else None, m.down_since is not None and t - m.down_since > 0.5, m.me, m.name, m.role)
+            Row(i + 1, m.health, (t - m.marked_since) if i in self._marked(t) and m.marked_since is not None else None, m.down_since is not None and t - m.down_since > 0.5, m.me, m.name, m.role, place[i])
             for i, m in enumerate(self.members)
         ] if (t - self.party_seen < 6 if fight else self._grouped(t) and t - self.hurt_at < 4) else []
+        first = self._first_to_revive(t)
+        for r in s.party:
+            r.first = first is not None and r.number == first + 1 and r.place is not None
         s.alert, s.side = self._alerts(t)
         s.names = self._names
         return s
@@ -648,9 +777,12 @@ class Tracker:
                 elif hand.role == "umbrella" and key == "E":
                     active = self._active("qianshi", t)
                     cell.effect = active.remaining(t) if active else None
+                    if len(timer.looks) == 2 and t - self.buffs_seen_at < 1:
+                        cell.picture = timer.looks[1 if active else 0][1]        # upright while it is out
                     if not held and state == "blocked":
                         cell.state = state = "ready"
-                    cell.good = active is None and state == "ready" and self._break_step(t) != "丢伞" and self.near_since is None
+                    little = self.exhausted_since is None and self.stamina is not None and self.stamina < 0.12
+                    cell.good = active is None and state == "ready" and self._break_step(t) != "丢伞" and self.near_since is None and not little
                 elif hand.role == "fan" and key == "Q":
                     timer.second_for, timer.usual_total = SECOND_PRESS, 20.0
                     cell.second = timer.second_left(t) if state == "again" else None
@@ -658,7 +790,8 @@ class Tracker:
                 elif hand.role == "fan" and key == "E":
                     if not held and self.dew is not None and state in ("ready", "blocked"):
                         cell.state = state = "ready" if self.dew >= 2.95 else "blocked"
-                    cell.good = state == "ready" and lowest < HURT
+                    # with somebody on the ground nearby this key revives, and that has a price
+                    cell.good = state == "ready" and lowest < HURT and not self._fallen(t)
                 if not self._fighting(t):
                     cell.good = False
                 cells.append(cell)
@@ -705,28 +838,33 @@ class Tracker:
                 b = p
             elif b.started - p.last_seen < 0.5:
                 b = None                             # the last one fading out, or a new one whose words come in a moment
-        struck = b is not None and b.early > 0 and b.hit_at is not None and t > b.hit_at + 0.5 and b.id not in self._landed
-        if b is not None and b.last_seen - b.started >= 0.05 and self._believable(b, t) and not struck:
+        f = self.follow
+        if b is not None and b.id not in self.meanings and f is not None and f.due is not None and b is not f.banner and t - b.started < 0.6:
+            b = None                                 # what is running keeps its place until the new words are read
+        if b is not None and b.last_seen - b.started >= 0.05 and self._believable(b, t) and not self._struck(b, t):
             meaning = self.meanings.get(b.id)
             phase, left = b.status(t)
             span = (b.hit_at - b.started) if b.full_at else None
             # shown before the words are read: every red prompt asks for a deflect
             red = b.colour == "red"
             now = self._landed.get(b.id, meaning)
+            if meaning is not None and not meaning.count:
+                left = span = None
             main = Alert(
                 now.call if now else "卸势" if red else "看提示",
                 (now.tip or meaning.text) if now else "",
                 now.kind if now else "parry" if red else "info",
                 phase, left, span, b.started,
             )
-        f = self.follow
         if f is not None:
             left = max(0.0, f.due - t) if f.due is not None else None
             urgent = left is not None and left < 3 and f.stage.kind in TIMED and (main is None or main.left is None or main.left > left)
-            if b is None or b is f.banner or urgent:
+            # what is only good to know does not push aside what has to be done until a certain moment
+            aside = main is not None and main.kind == "info" and left is not None and b is not f.banner
+            if b is None or b is f.banner or urgent or aside:
                 if left is None and main is not None and not f.stage.lead:
                     left = main.left                 # as long as the line takes to run back; "go now" has no time left
-                if urgent and main is not None and b is not f.banner:
+                if (urgent or aside) and main is not None and b is not f.banner:
                     side.append(main.call if main.left is None else f"{main.call}  {main.left:.0f}")
                 main = Alert(f.stage.call, f.stage.tip, f.stage.kind, "windup" if f.due is not None else "strike", left, f.stage.after, f.since)
             elif left:
@@ -743,28 +881,28 @@ class Tracker:
             standing = sum(m.down_since is None for m in self.members)
             if mine:
                 side.insert(0, "点名：你" if len(marked) < standing else "点名：全体")
-            elif len(marked) >= (standing if raid else 3):
+            elif len(marked) >= standing:
                 side.insert(0, "点名：全体")
+            elif not raid and len(marked) >= 3:
+                side.insert(0, "点名：你以外的人")
             elif raid and len(marked) > 2:
                 side.insert(0, f"点名：{len(marked)}人")
             else:
                 # ten players carry no numbers anywhere, so only their names say who it is
                 side.insert(0, "点名：" + ("" if raid else "、".join(f"{i + 1}号" for i in marked)))
                 self._names = [self.members[i].name for i in marked if self.members[i].name is not None and (raid or len(marked) == 1)]
+        first = self._first_to_revive(t)
+        if first is not None and self._healer and self._alive() and self._fighting(t):
+            newest = max(self.members[i].down_since for i in self._fallen(t))
+            if t - newest < 12:                      # the game revives the nearest one unless he is picked like this
+                side.append(f"救{first + 1}号：按住Ctrl点绿圈" if len(self.members) <= 5 else "救人：按住Ctrl点绿圈")
         if self.exhausted_since is not None:
-            gone = t - self.exhausted_since
             step = self._break_step(t)
-            hint = {
-                "收伞": "再按伞E收回，然后长按重击丢伞",
-                "丢伞": "手持伞，长按重击",
-                "补伞": "伞E 重新放出",
-                "气竭": "首领虚弱，集中输出",
-            }.get(step, "")
             if step and main is None:
-                main = Alert(step, hint, "break", "now", max(0.0, 10 - gone), 10, self.exhausted_since)
+                main = Alert(step, self._break_hint(step, t), "break", "now", self._break_left(t), BREAK + PER_HIT * HITS, self.exhausted_since)
             elif step:
                 side.append(f"气竭：{step}")
-        elif self.near_since is not None and self._fighting(t) and self._healer:
+        elif self.near_since is not None and self._fighting(t) and self._healer and self._alive() and t - self.hud_seen < 1.5:
             hint = "准备收伞" if self._umbrella_out(t) else "准备丢伞"
             if main is None:
                 main = Alert("快气竭", hint, "soon", "soon", None, None, self.near_since)

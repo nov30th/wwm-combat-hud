@@ -7,11 +7,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 
 from ..layout import PARTY_BAR_X, PARTY_ROW_Y, RAID_AT, RAID_STEP, RAID_TILE
 
 ROWS = len(PARTY_ROW_Y)
+BADGE = 0.7             # how alike a number has to be: real ones reach 0.9, scenery stays below 0.6
+FALLEN = 22             # it stands so much lower in the row of a player who is down, which has no health bar
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,21 @@ class MemberReading:
 
 
 class PartyReader:
+    """Five players. A row counts only when its own number is there: curtains, wood and lamps are cream as well."""
+
+    def __init__(self, badges: np.ndarray, appointed: np.ndarray):
+        self.badges = badges
+        self.appointed = appointed                   # 指定承伤, written over name and bar when the boss picks his target
+
+    def _numbered(self, frame: np.ndarray, i: int) -> str:
+        """Is this row's number there, and is it that of a standing or of a fallen player?"""
+        y = PARTY_ROW_Y[i]
+        area = cv2.cvtColor(frame[y - 73 : y - 25 + FALLEN, 129:177], cv2.COLOR_BGR2GRAY)
+        _, score, _, (_, lower) = cv2.minMaxLoc(cv2.matchTemplate(area, self.badges[i], cv2.TM_CCOEFF_NORMED))
+        if score < BADGE:
+            return ""
+        return "up" if lower <= 6 else "down" if lower >= FALLEN - 3 else ""
+
     @staticmethod
     def _framed(redness: np.ndarray, top: int) -> bool:
         """A red outline on three sides, clearly redder than what is inside and outside it.
@@ -50,15 +68,12 @@ class PartyReader:
         redness = r - (g + b) // 2 - 2 * np.maximum(0, g - b)
         left, right = PARTY_BAR_X
         members: list[MemberReading] = []
-        for y in PARTY_ROW_Y:
+        numbered = [self._numbered(frame, i) for i in range(ROWS)]
+        rows = max((i + 1 for i, there in enumerate(numbered) if there), default=0)
+        if sum(map(bool, numbered)) < max(2, rows / 2):
+            return []                                # nobody plays in a party of one
+        for i, y in enumerate(PARTY_ROW_Y[:rows]):
             top = y - 83
-            badge = frame[y - 78 : y + 20, 24:120].astype(np.float32)
-            number = frame[y - 62 : y - 36, 140:168].astype(np.int16)
-            # every row has a round cream number badge next to the name
-            cream = (number[..., 2] > 150) & (number[..., 2] - number[..., 0] > 30)
-            faded = (number[..., 2] > 70) & (number[..., 2] - number[..., 0] > 12)
-            if cream.mean() < 0.12 and faded.mean() < 0.12:
-                break
             bar = f[y - 3 : y + 4, left:right].mean(axis=0)
             light = bar.mean(axis=1)
             filled = (light > 140) | ((bar[:, 2] > 95) & (bar[:, 2] - bar[:, 1] > 35))
@@ -71,13 +86,19 @@ class PartyReader:
                     gap += 1
                     if gap > 6:
                         break
-            down = bool(cream.mean() < 0.12 and badge.max(axis=2).mean() < 95)
+            hidden = numbered[i] != "up"             # something lies over this row
+            if length == 0 and not hidden:
+                row = cv2.cvtColor(frame[y - 68 : y + 14, 190:454], cv2.COLOR_BGR2GRAY)
+                hidden = float(cv2.matchTemplate(row, self.appointed, cv2.TM_CCOEFF_NORMED).max()) > 0.7
+            down = numbered[i] == "down"
+            lower = FALLEN if down else 0
             members.append(
                 MemberReading(
                     health=0.0 if down else min(1.0, length / (right - left)),
                     marked=self._framed(redness, top),
                     down=down,
-                    name=frame[y - 72 : y - 22, 176:470].copy(),
+                    name=frame[y - 72 + lower : y - 22 + lower, 176:470].copy(),
+                    sure=not hidden,
                 )
             )
         return members
@@ -114,6 +135,7 @@ class RaidReader:
         self._warmth = np.zeros(10)                     # how orange each name is compared with others of its role
         self._roles = [0] * 10                          # 1 + index into ROLES, once a tile was at least half full
         self._other = [0] * 10
+        self._framed_for = [0] * 10
         self._letters: list[np.ndarray | None] = [None] * 10
 
     @staticmethod
@@ -199,7 +221,9 @@ class RaidReader:
         name = frame[y + 20 : y + h - 16, x + 22 : x + 250]
         ink = name[::2, ::2].max(axis=2).astype(np.int16)
         lettering = float((ink > np.median(ink) + 60).mean())         # names of the fallen fade
-        marked = self._framed(frame, x, y)
+        bright = self._framed(frame, x, y)
+        marked = bright or (self._framed_for[i] > 0 and self._still_framed(frame, x, y))
+        self._framed_for[i] = 20 if bright else max(0, self._framed_for[i] - 1)          # readings, a good second
         edge = np.concatenate([bands[0], bands[2]]).astype(np.int16)
         glowing = marked and float((edge[..., 2] - np.maximum(edge[..., 0], edge[..., 1]) > 60).mean()) > 0.4
         down = health < 0.02 and lettering < 0.012 and not marked
@@ -264,6 +288,17 @@ class RaidReader:
             if float(((red > 70) & (side[..., 2] > 150)).any(axis=0).mean()) < 0.7:
                 return False
         return True
+
+    @staticmethod
+    def _still_framed(frame: np.ndarray, x: int, y: int) -> bool:
+        """The frame pulses, and in between it is much weaker: enough to say that a mark goes on, not that one begins,
+        because a red flash over the whole screen looks the same for a moment."""
+        w, h = RAID_TILE
+        a = frame[y - 5 : y + h + 5, max(0, x - 5) : x + w + 5].astype(np.int16)
+        red = a[..., 2] - (a[..., 0] + a[..., 1]) // 2 - 2 * np.maximum(0, a[..., 1] - a[..., 0])
+        sides = red[:11, 25:-25].max(axis=0), red[-11:, 25:-25].max(axis=0), red[17:-17, :11].max(axis=1), red[17:-17, -11:].max(axis=1)
+        weakest = min(float(np.percentile(side, 30)) for side in sides)
+        return weakest > 40 and weakest - float(np.percentile(red[21:-21, 25:-25], 60)) > 30
 
     def read(self, frame: np.ndarray) -> list[MemberReading]:
         place = self._find(frame)

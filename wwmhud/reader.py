@@ -10,6 +10,7 @@ import numpy as np
 from .vision.boss import BossReader, BossReading
 from .vision.buffs import BuffReader, BuffReading
 from .vision.digits import DigitReader
+from .vision.meter import MeterReader, MeterReading
 from .vision.party import MemberReading, PartyReader, RaidReader
 from .vision.prompt import PromptReader, PromptReading
 from .vision.slots import SkillsReading, SlotReader
@@ -25,6 +26,7 @@ class HudReading:
     boss: BossReading | None = None
     boss_read: bool = False
     party: list[MemberReading] | None = None
+    meter: MeterReading | None = None
     extras: dict = field(default_factory=dict)
 
 
@@ -34,8 +36,9 @@ class HudReader:
         self.slots = SlotReader(DigitReader(data["cooldown"], str(data["cooldown_labels"])))
         self.buffs = BuffReader({k: data[f"plate_{k}"] for k in ("blue", "red", "gold")}, data["stack"], str(data["stack_labels"]))
         self.prompt = PromptReader(data["ornament"])
-        self.boss = BossReader()
-        self.party, self.raid = PartyReader(), RaidReader()
+        self.boss = BossReader(data["diamond"], data["clock"], data["clock_numbers"])
+        self.party, self.raid = PartyReader(data["badges"], data["appointed"]), RaidReader()
+        self.meter = MeterReader(data["meter"])
         self._five, self._turn = False, 0
 
     def read(self, regions: dict[str, np.ndarray], t: float) -> HudReading:
@@ -48,6 +51,8 @@ class HudReader:
             out.prompt, out.prompt_read = self.prompt.read(regions["prompt"]), True
         if "boss" in regions:
             out.boss, out.boss_read = self.boss.read(regions["boss"]), True
+        if "meter" in regions:
+            out.meter = self.meter.read(regions["meter"])
         if "party" in regions:
             # looking for the ten-player list costs time; while five rows are on screen it can wait
             self._turn += 1

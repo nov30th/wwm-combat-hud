@@ -16,7 +16,7 @@ from ..tracker import Alert, Cell, Chip, Row, Scene
 
 # panel rectangles on a 3840x2160 picture: x, y, w, h
 STRIP = (1390, 1500, 1060, 264)
-ALERT = (1480, 676, 880, 262)
+ALERT = (1480, 596, 880, 262)      # right under the game's own words; what stands over the player's head stays free
 PARTY = (930, 1040, 330, 296)
 
 WHITE, SKY, YELLOW, DANGER = QColor("#ffffff"), QColor("#56b4e9"), QColor("#f0e442"), QColor("#ff5a30")
@@ -297,34 +297,38 @@ def alert(p: QPainter, s: Scene) -> None:
         pop = 1.0 + 0.22 * max(0.0, 1 - age / 0.28) if age >= 0 else 1.0
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 125))
-        p.drawRoundedRect(QRectF(0, 0, ALERT[2], 196), 18, 18)
+        # a follow-up without a hint is drawn low, because then the thing to look at is the fight
+        slim = not a.text
+        height, middle, k = (116, 48, 0.78) if slim else (196, 70, 1.0)
+        p.drawRoundedRect(QRectF(0, 0, ALERT[2], height), 18, 18)
         p.setBrush(tone)
         # shape as well as colour: a diamond means react to a hit, a circle means a task
         if hot:
-            p.drawPolygon(_diamond(66, 70, 56))
+            p.drawPolygon(_diamond(66, middle, 56 * k))
         else:
-            p.drawEllipse(QPointF(66, 70), 48, 48)
-        text(p, 66, 90, _SHAPE.get(a.kind, "!"), 54, WHITE, outline=6)
+            p.drawEllipse(QPointF(66, middle), 48 * k, 48 * k)
+        text(p, 66, middle + 20 * k, _SHAPE.get(a.kind, "!"), 54 * k, WHITE, outline=6)
         number = "" if a.left is None else seconds(a.left)
         room = ALERT[2] - 140 - (210 if number else 20)
-        size = _fit(a.call, room, 78, 40)
+        size = _fit(a.call, room, 78 if not slim else 62, 40)
         p.save()
-        p.translate(140, 98)
+        p.translate(140, middle + 28 * k)
         p.scale(pop, pop)
         text(p, 0, 0, a.call, size, WHITE, "l", 8)
         p.restore()
         if number:
-            text(p, ALERT[2] - 26, 116, number, 124, WHITE if a.phase == "strike" or a.left is None or a.left > 3 else YELLOW, "r", 9)
-        size = _fit(a.text, ALERT[2] - 60, 34, 22)
-        text(p, ALERT[2] / 2, 160, a.text, size, QColor(235, 235, 235), outline=5)
+            text(p, ALERT[2] - 26, middle + 46 * k, number, 124 * k, WHITE if a.phase == "strike" or a.left is None or a.left > 3 else YELLOW, "r", 9)
+        if a.text:
+            size = _fit(a.text, ALERT[2] - 60, 34, 22)
+            text(p, ALERT[2] / 2, 160, a.text, size, QColor(235, 235, 235), outline=5)
         # the bar closes to the centre: empty means impact
-        middle, half = ALERT[2] / 2, ALERT[2] / 2 - 24
+        centre, half, low = ALERT[2] / 2, ALERT[2] / 2 - 24, height - 20
         share = 0.0
         if a.left is not None and a.span:
             share = min(1.0, a.left / a.span) if a.phase != "strike" else min(1.0, a.left / 4)
-        p.fillRect(QRectF(middle - half, 176, half * 2, 12), QColor(0, 0, 0, 170))
-        p.fillRect(QRectF(middle - half * share, 176, half * 2 * share, 12), WHITE if a.phase == "strike" else tone)
-        y_side = 232.0
+        p.fillRect(QRectF(centre - half, low, half * 2, 12), QColor(0, 0, 0, 170))
+        p.fillRect(QRectF(centre - half * share, low, half * 2 * share, 12), WHITE if a.phase == "strike" else tone)
+        y_side = height + 36.0
     if s.side:
         marked = s.side[0].startswith("点名")
         pictures = [name_image(n) for n in s.names] if marked else []
@@ -362,6 +366,7 @@ def _width(s: str, size: float) -> float:
 # ---- party -----------------------------------------------------------------------------------------
 
 
+PLACE = {1: QColor("#ffd27a"), 2: QColor("#d5dbe3"), 3: QColor("#d99a6c")}      # gold, silver, bronze
 ROLE = {"damage": QColor("#5b8fe0"), "healer": QColor("#6fbf5a"), "tank": QColor("#d08a3a")}
 
 
@@ -378,6 +383,17 @@ def _health_colour(health: float) -> QColor:
     return DANGER if health < 0.30 else YELLOW if health < 0.55 else QColor(235, 235, 235)
 
 
+def _fallen(p: QPainter, r: Row, x: float, y: float, size: float) -> None:
+    """Who is down, and who of them is worth reviving first."""
+    text(p, x, y, "先救" if r.first else "倒地", size, YELLOW if r.first else QColor(170, 170, 170), outline=5)
+
+
+def _place(p: QPainter, r: Row, x: float, y: float, size: float) -> None:
+    """His place in the damage ranking."""
+    if r.place is not None:
+        text(p, x, y, f"伤{r.place}", size, YELLOW if r.first else PLACE.get(r.place, QColor(175, 175, 175)), "r", 4)
+
+
 def _tile(p: QPainter, r: Row, x: float, y: float) -> None:
     """One of ten players: how much health is left, in the place the game shows it."""
     w, h = 158.0, 50.0
@@ -388,7 +404,8 @@ def _tile(p: QPainter, r: Row, x: float, y: float) -> None:
     p.drawRoundedRect(QRectF(x, y, w, h), 7, 7)
     p.fillRect(QRectF(x + 5, y + 7, 6, h - 14), ROLE.get(r.role, QColor(150, 150, 150)))
     if r.down:
-        text(p, x + w / 2 + 4, y + 37, "倒地", 32, QColor(170, 170, 170), outline=5)
+        _fallen(p, r, x + (w / 2 + 4 if r.place is None else 54), y + 37, 32)
+        _place(p, r, x + w - 8, y + 35, 26)
     else:
         colour = _health_colour(r.health)
         p.fillRect(QRectF(x + 17, y + h - 17, w - 24, 10), QColor(255, 255, 255, 45))
@@ -412,13 +429,16 @@ def _row(p: QPainter, r: Row, y: float) -> None:
     p.drawRoundedRect(QRectF(4, y, PARTY[2] - 8, 50), 8, 8)
     text(p, 28, y + 38, str(r.number), 36, SKY if r.me else WHITE, outline=5)
     if r.down:
-        text(p, 170, y + 37, "倒地", 34, QColor(170, 170, 170), outline=5)
+        _fallen(p, r, 150, y + 37, 34)
+        _place(p, r, PARTY[2] - 12, y + 36, 30)
     else:
         colour = _health_colour(r.health)
         p.fillRect(QRectF(58, y + 13, 184, 24), QColor(255, 255, 255, 45))
         p.fillRect(QRectF(58, y + 13, 184 * r.health, 24), colour)
         if r.health < 0.55:
             text(p, PARTY[2] - 12, y + 37, f"{round(r.health * 100)}", 34, colour, "r", 5)
+        else:
+            _place(p, r, PARTY[2] - 12, y + 35, 28)
     if r.marked_for is not None:
         p.setPen(QPen(DANGER, 7))
         p.setBrush(Qt.BrushStyle.NoBrush)

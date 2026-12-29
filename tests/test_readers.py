@@ -96,6 +96,7 @@ def test_prompts_also_stand_lower_where_the_boss_has_a_second_bar(name):
     assets = Path(__file__).resolve().parent.parent / "assets"
     a, b = (HudReader(assets).prompt.read(f) for f in (usual, lower))
     assert (a.colour, a.burning) == (b.colour, b.burning) and a.reach == pytest.approx(b.reach, abs=0.01)
+    assert b.low and not a.low
     assert np.array_equal(a.line_image, b.line_image) and np.array_equal(a.title_image[-60:], b.title_image[-60:])
 
 
@@ -108,10 +109,37 @@ def test_the_hud_follows_the_width_on_taller_screens():
 
 
 def test_boss_bars(reader):
-    full, empty, roped = (reader.boss.read(frame(n)) for n in ("boss_full", "boss_exhausted", "boss_roped"))
+    full, empty = (reader.boss.read(frame(n)) for n in ("boss_full", "boss_exhausted"))
     assert full.stamina > 0.85 and not full.exhausted
     assert empty.exhausted and empty.stamina == 0
-    assert roped is None or not roped.exhausted
+
+
+@pytest.mark.parametrize("name", ["boss_flowers", "boss_kite"])
+def test_red_things_in_the_scenery_are_no_boss(reader, name):
+    """A vase with red blossoms in the player's house and the kite of the result screen: both gave false warnings."""
+    assert reader.boss.read(frame(name)) is None
+
+
+def test_a_red_curtain_behind_the_bar_does_not_empty_it(reader):
+    b = reader.boss.read(frame("boss_red_curtain"))
+    assert b.health == pytest.approx(0.24, abs=0.01) and b.stamina == pytest.approx(0.47, abs=0.01)
+
+
+@pytest.mark.parametrize("name", ["boss_ropes_coming", "boss_ropes", "boss_roped"])
+def test_a_bar_wrapped_in_ropes_says_nothing_about_the_stamina(reader, name):
+    b = reader.boss.read(frame(name))
+    assert b.locked and b.stamina is None and not b.exhausted
+
+
+def test_a_golden_shield_over_the_health_bar_is_still_a_boss(reader):
+    b = reader.boss.read(frame("boss_shield"))
+    assert b is not None and b.health is None and not b.locked and not b.exhausted
+
+
+def test_one_percent_of_stamina_is_not_yet_a_break(reader):
+    """The empty part glows already; it took the group another eight seconds."""
+    b = reader.boss.read(frame("boss_one_percent"))
+    assert not b.exhausted and 0.005 < b.stamina < 0.02
 
 
 def test_party(reader):
@@ -121,6 +149,42 @@ def test_party(reader):
     # a red floor behind the list is not a mark
     assert not any(m.marked for m in reader.party.read(frame("party_red_floor")))
     assert sum(m.health < 0.3 for m in reader.party.read(frame("party_low"))) == 4
+
+
+@pytest.mark.parametrize("name", ["party_curtain", "party_wood"])
+def test_cream_coloured_scenery_is_no_party(reader, name):
+    assert reader.party.read(frame(name)) == []
+
+
+@pytest.mark.parametrize("name,health", [("party_me_down", (0.19, 0.20, 0.21, 0.17)), ("party_selected", (0.0, 0.0, 0.11, 0.0))])
+def test_a_fallen_player_has_no_bar_and_a_lower_number(reader, name, health):
+    party = reader.party.read(frame(name))
+    assert [m.down for m in party] == [True] + [False] * 4
+    assert [m.health for m in party[1:]] == pytest.approx(health, abs=0.01)
+    assert not any(m.marked for m in party)          # a white frame is the player's own choice
+
+
+def test_the_appointed_tank_is_not_at_zero(reader):
+    """For a second and a half 指定承伤 is written over his name and his bar."""
+    party = reader.party.read(frame("party_appointed"))
+    assert [m.sure for m in party] == [True, True, True, False, True] and not any(m.down for m in party)
+
+
+def test_the_ranking_panel(reader):
+    from wwmhud.ranking import is_damage
+    from wwmhud.vision.text import TextReader, tight
+
+    panel, words = reader.meter.read(frame("meter")), TextReader()
+    assert not is_damage(words.read(tight(panel.title))[0])        # it shows what was healed
+    assert [words.read(tight(n))[0].strip(".…") for n in panel.names] == ["ANNA", "BERT", "CARL", "DORA", "EMIL"]
+    assert reader.meter.read(np.full((540, 540, 3), 60, np.uint8)) is None
+
+
+def test_something_lying_over_a_row_hides_only_that_row(reader):
+    picture = frame("party_low").copy()
+    picture[100:195] = 60                            # loot is announced over the first row
+    party = reader.party.read(picture)
+    assert [m.sure for m in party] == [False] + [True] * 4 and not party[0].down
 
 
 def test_a_golden_frame_is_only_the_selected_team_mate(reader):

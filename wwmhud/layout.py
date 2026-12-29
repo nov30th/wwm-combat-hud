@@ -36,6 +36,7 @@ BUFFS = Region(1440, 1760, 960, 300, 0.5, 1.0)
 PROMPT = Region(1400, 280, 1040, 520, 0.5, 0.0)
 BOSS = Region(1100, 0, 1840, 300, 0.5, 0.0)
 PARTY = Region(160, 1320, 760, 760, 0.0, 1.0)
+METER = Region(3270, 310, 540, 540, 1.0, 0.0)
 
 REGIONS: dict[str, Region] = {
     "skills": SKILLS,
@@ -43,6 +44,7 @@ REGIONS: dict[str, Region] = {
     "prompt": PROMPT,
     "boss": BOSS,
     "party": PARTY,
+    "meter": METER,
 }
 
 # Slot centres inside SKILLS.

@@ -54,6 +54,20 @@ def test_second_stage_is_not_mistaken_for_ready():
     assert k.status(7.0) == ("cooldown", pytest.approx(18.4, abs=0.3))
 
 
+def test_a_red_drawing_can_be_pressed_again_without_a_cooldown():
+    k = SkillTimer()
+    usual, red = np.full((120, 120, 3), 60, np.uint8), np.full((120, 120, 3), 90, np.uint8)
+    for i in range(8):
+        k.update(SlotReading("ready", None, A, usual), 5.0 + i * 0.05)
+    for i in range(40):
+        k.update(SlotReading("ready", None, B, red, True), 5.4 + i * 0.05)
+        assert k.status(5.4 + i * 0.05)[0] == "again"
+    assert k.second_picture is red and k.picture is usual
+    for i in range(12):
+        k.update(SlotReading("ready", None, A, usual), 7.4 + i * 0.05)
+    assert k.status(7.95)[0] == "ready" and k.picture is usual
+
+
 def test_a_dark_moment_is_not_out_of_resource():
     k = SkillTimer()
     k.update(ready(), 1.0)

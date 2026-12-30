@@ -64,6 +64,17 @@ DEW_Y = 546
 PAGE_DOTS = ((959, 173), (959, 199))
 WHEEL_BARS = ((964, 460), (964, 595))
 RING = (732, 188)
+# A setting shows both pages of mystic arts at once: the first page then stands this much left of the second.
+WHEEL_STEP = 534
+# Where the game writes the key of a slot.
+LABELS: dict[str, tuple[int, int]] = {
+    "Q": (258, 463),
+    "E": (471, 250),
+    "1": (621, 250),
+    "2": (732, 113),
+    "3": (843, 250),
+    "4": (732, 361),
+}
 
 # Buff row inside BUFFS: icons sit on a lattice centred on the screen.
 BUFF_CENTRE_X = 479.6

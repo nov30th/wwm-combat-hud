@@ -8,7 +8,8 @@ import pytest
 
 from wwmhud.reader import HudReader
 from wwmhud.vision.buffs import shape_of
-from wwmhud.vision.slots import drawing_of
+from wwmhud.tracker import SAME_WEAPON
+from wwmhud.vision.slots import emblem_of, emblems_near
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -39,7 +40,104 @@ def test_the_two_weapons_are_told_apart(reader):
     assert float(fan.hand @ umbrella.hand) < 0.8
     assert float(fan.hand @ reader.slots.read(frame("skills_fan_ready")).hand) > 0.95
     icon = cv2.imread(str(ROOT / "assets/skills/tab_to_umbrella.png"))
-    assert float(drawing_of(icon) @ fan.hand) > 0.9
+    assert float(emblem_of(icon) @ fan.hand) > 0.95
+
+
+@pytest.mark.parametrize("height", [2160, 1440, 1080])
+def test_sword_and_spear_are_not_taken_for_each_other_or_for_the_healers(reader, height):
+    """On the swap tile a sword, a spear and a closed umbrella are all something thin between two arrows."""
+
+    def hand(name):
+        f = frame(name)
+        if height < 2160:
+            small = cv2.resize(f, None, fx=height / 2160, fy=height / 2160, interpolation=cv2.INTER_AREA)
+            f = cv2.resize(small, f.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+        return reader.slots.read(f).hand
+
+    hands = [hand(n) for n in ("skills_sword_again", "skills_spear", "skills_fan_ready", "skills_umbrella_q28")]
+    assert max(float(a @ b) for i, a in enumerate(hands) for b in hands[i + 1 :]) < SAME_WEAPON - 0.03
+    assert float(hands[0] @ hand("skills_swapping")) < SAME_WEAPON < float(hands[1] @ hand("skills_swapping"))
+    for own, icon in ((hands[2], "tab_to_umbrella"), (hands[3], "tab_to_fan")):
+        assert float(own @ emblem_of(cv2.imread(str(ROOT / f"assets/skills/{icon}.png")))) > SAME_WEAPON
+
+
+def test_both_pages_of_mystic_arts_at_once():
+    slots, sword = HudReader(ROOT / "assets").slots, frame("skills_sword_again")
+    seen = [slots.read(sword) for _ in range(20)]
+    assert not seen[0].first_page                    # a single picture proves nothing
+    assert (seen[-1].first_page["4"].state, seen[-1].first_page["4"].number.value) == ("cooldown", 8)
+    assert [seen[-1].first_page[n].state for n in "123"] == ["ready"] * 3
+    covered = sword.copy()
+    covered[40:400, :380] = 235                      # a spell over the whole wheel
+    for _ in range(80):
+        slots.read(sword)
+    assert all(slots.read(covered).first_page for _ in range(60))
+    for _ in range(150):
+        slots.read(frame("skills_loading_screen"))
+    assert slots.read(sword).first_page              # nor does a loading screen say that they are gone
+    for _ in range(100):
+        other = slots.read(frame("skills_fan_ready"))
+    assert not other.first_page and not any(k.startswith("<") for k in other.labels)      # another character
+
+
+@pytest.mark.parametrize("name", ["skills_fan_ready", "skills_fan_q7_flute24", "skills_umbrella_q28"])
+def test_a_single_wheel_stays_single(name):
+    slots = HudReader(ROOT / "assets").slots
+    assert not any(slots.read(frame(name)).first_page for _ in range(20))
+
+
+def test_the_keys_are_read_from_the_screen():
+    from wwmhud.keys import read_key
+    from wwmhud.vision.text import TextReader
+
+    words = TextReader().read
+    for name, keys in (
+        ("skills_sword_again", {"Q": "1", "E": "2", "1": "F1", "2": "F2", "3": "F3", "4": "F4", "<1": "3", "<2": "4", "<3": "5", "<4": "R"}),
+        ("skills_fan_ready", {k: k for k in "QE1234"}),
+        ("skills_fan_q7_flute24", {k: k for k in "QE1234"}),
+    ):
+        slots = HudReader(ROOT / "assets").slots
+        for _ in range(14):
+            s = slots.read(frame(name))
+        assert {slot: read_key(words, plate) for slot, plate in s.labels.items()} == keys
+    assert read_key(words, np.full((48, 72, 3), 90, np.uint8)) == ""
+
+
+def test_a_red_drawing_says_press_again(reader):
+    s = reader.slots.read(frame("skills_sword_again")).slots
+    assert s["E"].state == "ready" and s["E"].again
+    assert (s["Q"].state, s["Q"].number.value) == ("cooldown", 1)
+    for name in ("skills_spear", "skills_fan_ready", "skills_umbrella_q28"):
+        assert not any(q.again for q in reader.slots.read(frame(name)).slots.values())
+
+
+def test_tiles_that_dissolve_during_a_swap_say_nothing():
+    """Without a look at the grain both would be ready in this picture, and the cooldown behind them forgotten."""
+    slots = HudReader(ROOT / "assets").slots
+    seen = [slots.read(frame("skills_swapping")).slots for _ in range(20)]
+    assert seen[0]["Q"].state == seen[0]["E"].state == "unknown" and seen[0]["Z"].state == "ready"
+    # no swap takes that long: a graphics card that sharpens the whole picture makes every tile coarse
+    assert seen[-1]["Q"].state == seen[-1]["E"].state == "ready"
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1360, 768), (1920, 1080), (2560, 1600)])
+def test_fan_and_umbrella_are_known_on_screens_where_the_hud_starts_between_two_pixels(reader, size):
+    from wwmhud.capture import cut_regions
+    from wwmhud.layout import SKILLS
+    from wwmhud.tracker import SAME_WEAPON
+
+    width, height = size
+    s, fine = min(width / 3840, height / 2160), 4
+    left, top = width - (3840 - SKILLS.x) * s, height - (2160 - SKILLS.y) * s           # where it really starts
+    own = {role: emblem_of(cv2.imread(str(ROOT / f"assets/skills/{icon}.png"))) for role, icon in (("fan", "tab_to_umbrella"), ("umbrella", "tab_to_fan"))}
+    for name, weapon in (("skills_fan_ready", "fan"), ("skills_umbrella_q28", "umbrella"), ("skills_sword_again", ""), ("skills_spear", "")):
+        k = fine * s
+        place = np.float32([[k, 0, left * fine + (k - 1) / 2], [0, k, top * fine + (k - 1) / 2]])
+        soft = cv2.GaussianBlur(frame(name), (0, 0), 0.35 / k) if k < 1 else frame(name)
+        screen = cv2.resize(cv2.warpAffine(soft, place, (width * fine, height * fine)), size, interpolation=cv2.INTER_AREA)
+        near = emblems_near(reader.slots.read(cut_regions(screen, (0, 0, *size), {"skills"})["skills"]).tab)
+        alike = {role: max(float(look @ e) for e in near) for role, look in own.items()}
+        assert [role for role in alike if alike[role] >= SAME_WEAPON] == ([weapon] if weapon else []), (name, alike)
 
 
 def test_hidden_hud_reads_as_hidden(reader):
@@ -77,6 +175,16 @@ def test_long_buff(reader):
     b = named(reader, "buffs_long")
     assert b["qianshi"].left * 60 == pytest.approx(24, abs=1.5)      # started at 260.0 s, frame from 296.0 s
     assert "dice" in b
+
+
+def test_buff_row_of_the_sword(reader):
+    b = named(reader, "buffs_sword")                 # from 146.0 s
+    assert list(b) == ["qiyong", "qiyongcd", "jianqi", "hudun", "yudou", "yueyin"]
+    assert b["qiyong"].left * 5 == pytest.approx(4.1, abs=0.3)            # started at 145.1 s
+    assert b["yudou"].left * 12 == pytest.approx(6.8, abs=0.3)            # at 140.8 s
+    b = named(reader, "buffs_sword_wind")            # from 152.0 s
+    assert list(b) == ["dice", "qiyongcd", "changfeng", "yudou", "yueyin"]
+    assert b["changfeng"].left * 12 == pytest.approx(8.8, abs=0.3)        # started at 148.8 s
 
 
 def test_boss_prompt(reader):
@@ -149,6 +257,25 @@ def test_party(reader):
     # a red floor behind the list is not a mark
     assert not any(m.marked for m in reader.party.read(frame("party_red_floor")))
     assert sum(m.health < 0.3 for m in reader.party.read(frame("party_low"))) == 4
+
+
+def test_the_ground_behind_a_badge_does_not_change_the_role(reader):
+    """A red floor shines through inside and round the ring, and there is more of it than of the green leaf."""
+    from wwmhud.layout import PARTY_ROW_Y
+    from wwmhud.vision.party import BADGE_RING
+
+    f = frame("party_marked5")
+    was = [m.role for m in reader.party.read(f)]
+    assert set(was) == {"healer", "damage", "tank"}
+    for ground in ((40, 45, 210), (40, 190, 60), (210, 90, 40), (30, 190, 220)):
+        for y in PARTY_ROW_Y:
+            f[y - 70 : y + 16, 28:114][~BADGE_RING] = ground
+        assert [reader.party._role(f, y) for y in PARTY_ROW_Y] == was, ground
+
+
+def test_roles_in_the_five_player_list(reader):
+    assert [m.role for m in reader.party.read(frame("party_marked5"))] == ["healer", "damage", "damage", "tank", "damage"]
+    assert [m.role for m in reader.party.read(frame("party_me_down"))] == ["", "damage", "damage", "tank", "damage"]     # grey
 
 
 @pytest.mark.parametrize("name", ["party_curtain", "party_wood"])

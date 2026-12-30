@@ -15,6 +15,10 @@ from ..layout import PARTY_BAR_X, PARTY_ROW_Y, RAID_AT, RAID_STEP, RAID_TILE
 ROWS = len(PARTY_ROW_Y)
 BADGE = 0.7             # how alike a number has to be: real ones reach 0.9, scenery stays below 0.6
 FALLEN = 22             # it stands so much lower in the row of a player who is down, which has no health bar
+_Y, _X = np.mgrid[0:86, 0:86]
+# The ring of the badge with the role. It is opaque; inside and round it the ground shines through, and over a red floor
+# there is more red in a healer's badge than green.
+BADGE_RING = np.abs(np.hypot(_X - 44, _Y - 41.5) - 30.5) < 2.5
 
 
 @dataclass(frozen=True)
@@ -24,7 +28,7 @@ class MemberReading:
     down: bool
     name: np.ndarray        # the name as drawn by the game
     sure: bool = True       # False: health could not be read (a flash or a spell covers it)
-    role: str = ""          # damage, healer or tank; only the ten-player list shows it
+    role: str = ""          # damage, healer or tank; empty when it cannot be told
     me: bool | None = None  # None: judge by the colour of the name
 
 
@@ -59,6 +63,21 @@ class PartyReader:
         inside = float(np.median(redness[top + 30 : top + 75, 560:640]))
         outside = float(np.median(redness[top + 30 : top + 75, 690:740]))
         return weakest > 45 and weakest - max(inside, outside) > 30
+
+    @staticmethod
+    def _role(frame: np.ndarray, y: int) -> str:
+        """From the badge left of the name: blue for damage, green for healers, red for tanks, grey for the fallen."""
+        c = frame[y - 70 : y + 16, 28:114][BADGE_RING].astype(np.int16)
+        coloured = (np.ptp(c, axis=1) > 45) & (c.max(axis=1) > 90)
+        b, g, r = c.T
+        blue = float((coloured & (b > r + 25)).mean())
+        green = float((coloured & (g > r + 25) & (g > b + 15)).mean())
+        red = float((coloured & (r > g + 35) & (r > b + 25)).mean())
+        if green > 0.35:
+            return "healer"
+        if blue > 0.6:
+            return "damage"
+        return "tank" if red > 0.35 and max(blue, green) < 0.1 else ""
 
     def read(self, frame: np.ndarray) -> list[MemberReading]:
         """One entry per row in list order; empty when the list is not on screen."""
@@ -99,6 +118,7 @@ class PartyReader:
                     down=down,
                     name=frame[y - 72 + lower : y - 22 + lower, 176:470].copy(),
                     sure=not hidden,
+                    role="" if hidden or down else self._role(frame, y),
                 )
             )
         return members

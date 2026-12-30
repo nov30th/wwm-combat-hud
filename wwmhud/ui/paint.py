@@ -159,7 +159,7 @@ def _second_press(p: QPainter, c: Cell, cx: float, cy: float, r: float) -> None:
 
 def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, away: float = 0.0) -> None:
     """`away` is 1 for the weapon that is not in hand: its icons fade, its numbers do not."""
-    mystic = c.group == "mystic"
+    mystic = c.group.startswith("mystic")
     r = size / 2
     lit = c.state in ("ready", "again")
     p.setOpacity(1 - 0.36 * away)
@@ -174,7 +174,7 @@ def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, a
             p.drawPolygon(_diamond(cx, cy, r + extra))
     pop = 1.0
     if c.popped_at is not None and lit and 0 <= now - c.popped_at < 0.35:
-        pop = 1.0 + 0.30 * (1 - (now - c.popped_at) / 0.35)
+        pop = 1.0 + (0.30 if size > 80 else 0.08) * (1 - (now - c.popped_at) / 0.35)       # small ones stand at the edge of the panel
     if c.picture is not None:
         s = size * pop * (1.0 if not mystic else 1.12)
         p.drawImage(QRectF(cx - s / 2, cy - s / 2, s, s), skill_image(c.picture, mystic, lit))
@@ -201,7 +201,7 @@ def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, a
         p.drawLine(QPointF(cx - r * 0.42, cy - r * 0.42), QPointF(cx + r * 0.42, cy + r * 0.42))
     if c.effect is not None and c.effect > 0:           # the buff this skill gives is up, whoever cast it
         text(p, cx + r * 0.62, cy - r * 0.52, seconds(c.effect), size * 0.32, SKY, outline=6)
-    text(p, cx - r * 0.72, cy + r * 0.92, c.key, size * 0.24, QColor(230, 230, 230), outline=4)
+    text(p, cx - r * 0.72, cy + r * 0.92, c.label, max(20.0, size * 0.24), QColor(230, 230, 230), outline=4)
 
 
 def _chip(p: QPainter, c: Chip, x: float, y: float) -> float:
@@ -254,7 +254,10 @@ def strip(p: QPainter, s: Scene) -> None:
     top = 168.0
     slots = {("hand0", "Q"): 334.0, ("hand0", "E"): 466.0, ("hand1", "Q"): 602.0, ("hand1", "E"): 734.0}
     mystic = {"1": 76.0, "2": 196.0, "3": 868.0, "4": 988.0}
-    held = {c.group: c.held for c in s.cells if c.group != "mystic"}
+    # both pages at once: each keeps the shape of the game's wheel, the first left of the weapons, the second right of them
+    wheel = {"1": (-62.0, 0.0), "2": (0.0, -58.0), "3": (62.0, 0.0), "4": (0.0, 58.0)}
+    centre = {"mystic<": 128.0, "mystic": 932.0} if any(c.group == "mystic<" for c in s.cells) else {}
+    held = {c.group: c.held for c in s.cells if not c.group.startswith("mystic")}
     middle = {g: (slots[g, "Q"] + slots[g, "E"]) / 2 for g in ("hand0", "hand1")}
     hand = next((g for g, on in held.items() if on), None)
     slide = min(1.0, max(0.0, (now - s.held_since) / 0.16))         # size and light glide over on a swap
@@ -263,7 +266,9 @@ def strip(p: QPainter, s: Scene) -> None:
         other = "hand1" if hand == "hand0" else "hand0"
         _ink(p, middle[other] + (middle[hand] - middle[other]) * slide, top + 4)
     for c in sorted(s.cells, key=lambda c: c.second is not None):      # a running second press goes on top
-        if c.group == "mystic":
+        if c.group in centre:
+            _cell(p, c, centre[c.group] + wheel[c.key][0], top - 8 + wheel[c.key][1], 74, now)
+        elif c.group == "mystic":
             _cell(p, c, mystic[c.key], top + 6, 88, now)
         elif (c.group, c.key) in slots:
             away = 1 - slide if c.held else slide if len(held) > 1 else 0.0
@@ -375,8 +380,9 @@ def party(p: QPainter, s: Scene) -> None:
         for i, row in enumerate(s.party[:10]):
             _tile(p, row, 4 + (i // 5) * 163.0, 8 + (i % 5) * 57.0)
         return
+    alone = len(s.party) == 1                           # nobody to tell apart by a number
     for i, row in enumerate(s.party):
-        _row(p, row, 8 + i * 57.0)
+        _row(p, row, 8 + i * 57.0, "我" if alone and row.me else str(row.number))
 
 
 def _health_colour(health: float) -> QColor:
@@ -421,13 +427,13 @@ def _tile(p: QPainter, r: Row, x: float, y: float) -> None:
     p.setOpacity(1.0)
 
 
-def _row(p: QPainter, r: Row, y: float) -> None:
+def _row(p: QPainter, r: Row, y: float, name: str) -> None:
     calm = r.health >= 0.80 and r.marked_for is None and not r.down
     p.setOpacity(0.45 if calm else 1.0)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(0, 0, 0, 140))
     p.drawRoundedRect(QRectF(4, y, PARTY[2] - 8, 50), 8, 8)
-    text(p, 28, y + 38, str(r.number), 36, SKY if r.me else WHITE, outline=5)
+    text(p, 28, y + 38, name, 36, SKY if r.me else WHITE, outline=5)
     if r.down:
         _fallen(p, r, 150, y + 37, 34)
         _place(p, r, PARTY[2] - 12, y + 36, 30)

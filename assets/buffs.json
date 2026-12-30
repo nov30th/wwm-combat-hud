@@ -14,5 +14,13 @@
   "xue":         {"name": "梨雪", "length": 5, "hide": true},
   "threedrops":  {"name": "起势", "length": 5, "hide": true},
   "brokenarmor": {"name": "碎甲", "length": 7},
-  "dice":        {"name": "错误骰子", "timeless": true}
+  "dice":        {"name": "错误骰子", "timeless": true},
+  "qiyong":      {"name": "气涌", "length": 5, "alike": 0.84, "keep": 0.78, "key": true},
+  "hudun":       {"name": "护盾", "length": 6, "varies": true, "key": true},
+  "changfeng":   {"name": "长风", "length": 12, "varies": true, "key": true},
+  "jianqi":      {"name": "多道剑气", "length": 5, "keep": 0.8},
+  "yudou":       {"name": "玉斗", "length": 12, "keep": 0.8},
+  "qiyongcd":    {"name": "气涌冷却", "length": 20},
+  "yuexiang":    {"name": "月相", "length": 5, "hide": true},
+  "yueyin":      {"name": "月引", "timeless": true, "hide": true}
 }

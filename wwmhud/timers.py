@@ -116,6 +116,13 @@ class SkillTimer:
         elif r.state == "ready":
             self.seen = True
             self.blocked, self.dark_since = False, None
+            if r.again and self.second_for is None:
+                # drawn in red it can be pressed once more, whether or not a cooldown is running
+                if t - self.follow_seen > 0.6:
+                    self.follow_since = t
+                self.follow_seen = self.lit_at = t
+                self._keep_picture(r)
+                return
             left = self.end.remaining(t) if self.end.known else 0.0
             other_look = self.usual is not None and r.drawing is not None and float(self.usual @ r.drawing) < 0.85
             if left > 0.8 and other_look and not self._second_possible(t):

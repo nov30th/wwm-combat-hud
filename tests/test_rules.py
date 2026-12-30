@@ -627,3 +627,291 @@ def test_a_known_prompt_alone_is_a_fight(tracker):
     assert not scene.visible
     scene, said = see(tracker, 4.4, 111, skills=False, boss=None, banner=("缘壁牵钩", "进圈卸势，持续拉扯舌头使其坠落！"))
     assert scene.visible and scene.alert.call.startswith("两人卸势") and said == ["卸红圈，扔炸弹", "#beep"]
+
+
+# ---- other weapons than fan and umbrella ---------------------------------------------------------
+
+def hold(tracker, picture, seconds, start, role="damage", **slots):
+    """A weapon in hand, as on a real picture, in a party of five or alone (role None); `slots` puts something else on its
+    tiles."""
+    import cv2
+
+    from wwmhud.reader import HudReader
+    from wwmhud.vision.party import MemberReading
+
+    root = Path(__file__).resolve().parent.parent
+    skills = HudReader(root / "assets").slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{picture}.png")))
+    skills.slots.update(slots)
+    name = np.zeros((51, 228, 3), np.uint8)
+    party = [MemberReading(1.0, False, False, name, True, role if i == 0 else "damage", i == 0) for i in range(5)] if role is not None else None
+    for i in range(int(seconds / 0.05)):
+        t = start + i * 0.05
+        tracker.update(reading(t, skills=skills, party=party))
+    return tracker.scene(t)
+
+
+@pytest.mark.parametrize("picture,role,healer", [
+    ("skills_fan_ready", "healer", True), ("skills_umbrella_q28", "", True), ("skills_fan_ready", "damage", False),
+    ("skills_sword_again", "damage", False), ("skills_sword_again", "", False), ("skills_spear", "", False),
+])
+def test_only_a_healer_is_told_about_the_umbrella(tracker, picture, role, healer):
+    scene = hold(tracker, picture, 1, 100, role)
+    assert tracker._healer is healer
+    assert (scene.dew is not None) == picture.startswith(("skills_fan", "skills_umbrella"))
+
+
+def test_a_break_is_for_hitting_when_the_player_is_no_healer(tracker):
+    hold(tracker, "skills_sword_again", 1, 100)
+    from wwmhud.vision.boss import BossReading
+    from wwmhud.vision.prompt import PromptReading
+
+    shown, said = bars(tracker, 99, 2, stamina=0.03, full=True)
+    assert shown[-1][:2] == ("快气竭", "留好爆发") and said == ["快气竭了"]
+    shown, said = bars(tracker, 101, 9.5, stamina=0.0, exhausted=True)
+    assert shown[-1] == "气竭" and said == ["气竭"]                       # as long as it lasts, which is ten seconds
+    assert bars(tracker, 110.6, 0.5, stamina=0.0, exhausted=True)[0][-1] is None
+    tracker.exhausted_since = 103.0
+    letters = np.zeros((70, 940, 3), np.uint8)
+    letters[20:50, 200:700:7] = 255
+    for i in range(20):                              # under a prompt it is a small line, and says it once
+        t = 104 + i / 15
+        prompt = PromptReading("gold", 0.02 + i / 200, False, letters, letters)
+        fresh = tracker.update(reading(t, prompt=prompt, prompt_read=True, boss=BossReading(0.5, 0.0, True), boss_read=True))
+        if fresh is not None:
+            tracker.set_text(fresh, "千手一易", "用骰盅盖住骰子，防止被修改！", 1.0, t)
+    scene = tracker.scene(t)
+    assert scene.alert.call == "盖骰子" and scene.side == ["首领气竭"]
+
+
+def test_sword_and_spear_keep_their_own_cooldowns(tracker):
+    """They were taken for one weapon: back at the sword, its first skill showed the cooldown of the spear's."""
+    from wwmhud.vision.digits import Number
+    from wwmhud.vision.slots import SlotReading
+
+    ready = SlotReading("ready", None, np.eye(400)[0], np.zeros((120, 120, 3), np.uint8))
+    hold(tracker, "skills_sword_again", 1, 100, Q=ready)
+    hold(tracker, "skills_spear", 1, 101, Q=SlotReading("cooldown", Number(11, False)))
+    scene = hold(tracker, "skills_sword_again", 1, 102, Q=ready)
+    first = {c.held: c for c in scene.cells if c.key == "Q"}
+    assert first[True].state == "ready"
+    assert first[False].state == "cooldown" and first[False].left == pytest.approx(10.0, abs=0.6)
+    assert len({c.group for c in scene.cells if c.key == "Q"}) == 2      # and each is drawn in its own place
+
+
+def test_the_two_wheels_are_not_mixed_up(tracker):
+    """In the first moments only one wheel is certain, and the right one was taken for the first page."""
+    import cv2
+
+    from wwmhud.reader import HudReader
+
+    root = Path(__file__).resolve().parent.parent
+    slots, picture = HudReader(root / "assets").slots, cv2.imread(str(root / "tests" / "fixtures" / "skills_sword_again.png"))
+    for i in range(40):
+        tracker.update(reading(100 + i * 0.05, skills=slots.read(picture)))
+    cells = {(c.group, c.key): c for c in tracker.scene(101.95).cells}
+    assert cells["mystic<", "4"].state == "cooldown" and cells["mystic<", "4"].picture is None      # not that of the other wheel
+    assert cells["mystic", "4"].state == "ready" and cells["mystic", "4"].picture is not None
+    assert not cells["mystic", "2"].picture[84:].any()                   # the key the game writes there is not part of it
+
+
+def test_red_light_on_the_badge_does_not_make_a_healer_a_tank(tracker):
+    hold(tracker, "skills_fan_ready", 1, 100, "healer")
+    for i, other in enumerate(("tank", "", "damage", "tank", "healer", "tank")):         # none of them for three seconds
+        hold(tracker, "skills_fan_ready", 2.5, 101 + 2.5 * i, other)
+        assert tracker._healer
+    hold(tracker, "skills_fan_ready", 4, 116, "damage")                  # somebody else after all
+    assert not tracker._healer
+
+
+@pytest.mark.parametrize("picture,role,auto", [
+    ("skills_fan_ready", "healer", 5), ("skills_fan_ready", "", 5), ("skills_fan_ready", "damage", 1),
+    ("skills_sword_again", "damage", 1), ("skills_sword_again", "tank", 1), ("skills_sword_again", "", 1), ("skills_sword_again", "healer", 5),
+])
+def test_healers_see_the_whole_party_and_others_only_themselves(tracker, picture, role, auto):
+    bars(tracker, 99, 1, stamina=0.5)
+    scene = hold(tracker, picture, 1, 100, role)
+    assert [len(scene.rows(whose)) for whose in ("auto", "?", "all", "me", "off")] == [auto, auto, 5, 1, 0]
+    assert scene.rows("me")[0].me
+
+
+def test_outside_a_fight_the_own_bar_shows_only_own_wounds(tracker):
+    from wwmhud.vision.party import MemberReading
+
+    name = np.zeros((51, 228, 3), np.uint8)
+
+    def after(health, t):                            # one second with this health of me and of the others
+        for i in range(20):
+            party = [MemberReading(h, False, False, name, True, "damage", n == 0) for n, h in enumerate(health)]
+            tracker.update(reading(t + i / 20, party=party))
+        scene = tracker.scene(t + 0.95)
+        return len(scene.rows("all")), len(scene.rows("me"))
+
+    assert after((1.0, 1.0, 1.0), 100) == (0, 0)
+    assert after((1.0, 0.5, 1.0), 101) == (3, 0)     # somebody else is hurt
+    assert after((0.6, 1.0, 1.0), 110) == (3, 1)
+
+
+def test_the_role_from_an_old_list_is_not_kept_for_another_character(tracker):
+    """A dungeon with the sword, then the healer alone against a boss: the list that said "damage" is long gone."""
+    hold(tracker, "skills_sword_again", 1, 100, "damage")
+    hold(tracker, "skills_spear", 1, 101, "damage")
+    assert not tracker._healer
+    hold(tracker, "skills_fan_ready", 1, 400, None)
+    assert tracker._healer
+    hold(tracker, "skills_umbrella_q28", 1, 401, None)
+    assert tracker._healer
+
+
+def test_the_weapon_put_away_does_not_ask_to_be_pressed_again(tracker):
+    """The last pictures of a swap already show the new weapon's tiles under the old one's name."""
+    from wwmhud.vision.digits import Number
+    from wwmhud.vision.slots import SlotReading
+
+    look = [SlotReading("ready", None, np.eye(400)[i], np.zeros((120, 120, 3), np.uint8)) for i in (0, 1)]
+    hold(tracker, "skills_sword_again", 1, 100, Q=look[0])
+    hold(tracker, "skills_spear", 1, 101, Q=look[1])
+    hold(tracker, "skills_spear", 1, 102, Q=SlotReading("cooldown", Number(11, False)))
+    hold(tracker, "skills_spear", 0.1, 103, Q=look[0])
+    states = {c.held: c.state for c in hold(tracker, "skills_sword_again", 0.1, 103.1, Q=look[0]).cells if c.key == "Q"}
+    assert states == {True: "ready", False: "cooldown"}
+
+
+def test_a_thin_icon_is_kept_while_it_darkens(tracker):
+    from wwmhud.vision.buffs import BuffReading
+
+    icon = tracker.icon_shapes[tracker.icon_ids.index("qiyong")]
+    away = np.random.default_rng(1).normal(size=len(icon)).astype(np.float32)
+    away -= (away @ icon) * icon
+    away /= np.linalg.norm(away)
+
+    def show(alike, start):
+        shape = alike * icon + np.sqrt(1 - alike**2) * away
+        for i in range(5):
+            t = start + i / 10
+            tracker.update(reading(t, buffs=[BuffReading(shape, 0.9 - (t - 100) / 5, 0.0, None, "blue", 480, np.zeros((74, 50, 3), np.uint8))]))
+        return [c.key for c in tracker.scene(t).chips]
+
+    assert show(0.80, 99.5) == []                    # not enough to begin with
+    assert show(0.90, 100) == ["qiyong"] and show(0.80, 100.5) == ["qiyong"] and show(0.79, 101) == ["qiyong"]
+    assert show(0.70, 101.5) == []
+
+
+def test_lengths_that_depend_on_the_equipment_are_measured(tracker):
+    from wwmhud.vision.buffs import BuffReading
+
+    for i in range(60):                              # a shield that lasts nine seconds instead of the usual six
+        t = 100 + i / 10
+        tracker.update(reading(t, buffs=[BuffReading(tracker.icon_shapes[tracker.icon_ids.index("hudun")], 1 - (i / 10) / 9, 0.0, None, "blue", 480, np.zeros((74, 50, 3), np.uint8))]))
+    assert tracker.scene(t).chips[0].left == pytest.approx(9 - 5.9, abs=0.4)
+
+
+def places(scene) -> dict[str, bool]:
+    return {c.group: c.held for c in scene.cells if c.key == "Q"}
+
+
+def test_another_character_brings_his_own_weapons(tracker):
+    """The healer leaves, and a minute later the sword comes on the screen: no fan, no umbrella, no healer any more."""
+    hold(tracker, "skills_fan_ready", 1, 100, "")
+    assert places(hold(tracker, "skills_umbrella_q28", 1, 101, "")) == {"hand0": False, "hand1": True}
+    assert tracker._healer
+    assert places(hold(tracker, "skills_sword_again", 1, 160, "")) == {"hand0": True} and not tracker._healer
+    assert places(hold(tracker, "skills_spear", 1, 161, "")) == {"hand0": False, "hand1": True}
+    assert places(hold(tracker, "skills_umbrella_q28", 1, 230, "")) == {"hand1": True} and tracker._healer        # and back
+
+
+def test_a_new_weapon_never_stands_on_another_one(tracker):
+    """Somebody who plays fan or umbrella with something else: the other weapon takes the place that is free."""
+    hold(tracker, "skills_umbrella_q28", 1, 100, "")
+    assert places(hold(tracker, "skills_sword_again", 1, 101, "")) == {"hand0": True, "hand1": False}
+    assert places(hold(tracker, "skills_umbrella_q28", 1, 102, "")) == {"hand0": False, "hand1": True}
+
+
+def test_only_healers_are_told_to_heal():
+    lines = {"无法躲避，叠加流血，注意治疗！": "血棺错影斩", "首领即将易武，后续普攻伤害提高": "帚中藏锋", "使用太极击飞木板！": "破浪回旋"}
+    for line, title in lines.items():
+        for healer in (True, False):
+            m, words = BOOK.explain(title, line, 1.0, healer), ""
+            while m is not None:
+                words, m = words + m.call + m.say, m.then
+            assert ("抬血" in words) == healer, line
+
+
+def test_a_key_is_settled_by_three_readings_and_can_change():
+    from wwmhud.keys import Keys
+
+    k = Keys()
+    slots = ["Q", "E", "1"]
+    assert k.wanted(slots) == slots and k.open
+    for slot, name in zip(slots, "12F"):
+        assert [k.heard(slot, name) for _ in range(3)] == [False, False, True]
+    assert k.names == {"Q": "1", "E": "2", "1": "F"}
+    assert len(k.wanted(slots)) == 1 and not k.open                      # only a look now and then
+    assert not k.heard("Q", "") and not k.heard("Q", "7") and k.names["Q"] == "1"       # a spark over the plate
+    assert k.wanted(slots) == slots                                      # but reason enough to read all of them again
+    assert [k.heard("Q", "Q") for _ in range(3)] == [False, False, True] and k.names["Q"] == "Q"
+
+
+def test_a_key_that_cannot_be_read_has_no_name():
+    """The picture of a mouse button is read as a 1 now and then. Nothing is better than that."""
+    from wwmhud.keys import Keys
+
+    k = Keys()
+    slots = ["Q", "E"]
+    for i in range(40):
+        for slot in k.wanted(slots):
+            k.heard(slot, "2" if slot == "E" else "1" if i % 9 == 1 else "")
+    assert k.names == {"Q": "", "E": "2"}
+    k = Keys()
+    for i in range(12):                              # a spell over the plate in the first moments only delays it
+        k.heard("Q", "" if i in (1, 2) else "R")
+    assert k.names == {"Q": "R"}
+    assert not any(k.heard("Q", name) for name in ("", "", "R", "", "")) and not k.wanted(["Q"]) == [] and not k.open
+    k.heard("Q", "")                                 # three looks in a row, a minute apart: it is another key now
+    k.wanted(["Q"])
+    assert k.open
+    assert any(k.heard("Q", "") for _ in range(10)) and k.names == {"Q": ""}
+
+
+def test_only_clear_letters_count_as_a_key():
+    from wwmhud.keys import read_key
+
+    plate = np.zeros((48, 72, 3), np.uint8)
+    for text, score, key in (("r", 0.95, "R"), ("F1", 0.9, "F1"), ("F12", 0.9, "F12"), ("R", 0.7, ""), ("TAB", 0.99, ""), ("F13", 0.99, ""), ("", 0.0, ""), ("口", 0.9, "")):
+        assert read_key(lambda picture: (text, score), plate) == key
+    widths = []
+    plate[:8] = 255                                  # the drawing of the skill above
+    for half in (12, 24, 34):                        # a longer name is not cut off: F10 would become F1
+        plate[10:38, 36 - half : 36 + half] = 230
+        read_key(lambda picture: (widths.append(picture.shape[1] - 80), ("", 0.0))[1], plate)
+    assert widths == [38, 56, 72]
+
+
+def test_a_new_weapon_is_a_reason_to_read_the_keys_again(tracker):
+    hold(tracker, "skills_sword_again", 1, 100)
+    for _ in range(3):
+        tracker.keys.heard("Q", "1")
+    tracker.keys.wanted(["Q"])
+    assert not tracker.keys.open
+    hold(tracker, "skills_spear", 1, 101)
+    assert tracker.keys.open and tracker.keys.names == {"Q": "1"}        # the old name stays until something else is read
+
+
+def test_a_learned_icon_the_program_knows_by_now_is_dropped(tmp_path):
+    import json
+    import shutil
+
+    from wwmhud.tracker import Tracker
+    from wwmhud.vision.buffs import BuffReading
+
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    (tmp_path / "icons").mkdir()
+    shutil.copy(assets / "buffs" / "yudou.png", tmp_path / "icons" / "new1.png")
+    shutil.copy(assets / "skills" / "team_z.png", tmp_path / "icons" / "new4.png")
+    (tmp_path / "learned.json").write_text(json.dumps({"icons": {"new1": {"length": 12}, "new4": {"length": 30}}}), encoding="utf-8")
+    t = Tracker(assets, tmp_path)
+    assert "new1" not in t.icon_ids and "new4" in t.icon_ids
+    shape = np.random.default_rng(3).normal(size=len(t.icon_shapes[0])).astype(np.float32)
+    shape /= np.linalg.norm(shape)
+    for i in range(10):
+        t.update(reading(100 + i / 10, buffs=[BuffReading(shape, 1.0, 0.0, None, "blue", 480, np.zeros((74, 50, 3), np.uint8))]))
+    assert [i for i in t.icon_ids if i.startswith("new")] == ["new4", "new5"]      # and no number is given twice

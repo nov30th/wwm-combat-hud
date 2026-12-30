@@ -10,12 +10,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .keys import Keys
 from .prompts import Meaning, PromptBook, Stage
 from .ranking import places
 from .reader import HudReading
 from .timers import Banner, BannerTracker, BuffTimer, SkillTimer
 from .vision.buffs import shape_of
-from .vision.slots import MYSTIC_SLOTS, SkillsReading, drawing_of
+from .vision.slots import MYSTIC_SLOTS, SkillsReading, drawing_of, emblem_of, emblems_near
 
 LOW, HURT = 0.30, 0.55
 
@@ -27,6 +28,9 @@ SECOND_PRESS = 3.1
 # How alike two buff icons have to be. Measured on 69 frames in three sizes: the right icon never scored below 0.90,
 # a boss's own look-alike never above 0.85.
 SAME_ICON = 0.88
+SAME_WEAPON = 0.92      # see emblem_of
+AWAY = 3.0              # seconds; a swap of weapons takes a third of one
+NEW_ROLE = 3.0          # seconds a badge has to say something else: nobody changes his role in a fight
 
 TIMED = ("parry", "dodge", "jump")      # the moment matters: a beep one second before
 
@@ -37,7 +41,7 @@ BREAK, PER_HIT, HITS = 10.0, 0.2, 10
 @dataclass
 class Cell:
     key: str
-    group: str                          # "hand0", "hand1" or "mystic"
+    group: str                          # "hand0", "hand1" or "mystic"; "mystic<" is the first page when both are shown
     state: str                          # ready, cooldown, again, blocked, unknown
     left: float = 0.0
     total: float | None = None
@@ -47,6 +51,7 @@ class Cell:
     effect: float | None = None         # seconds left of the buff this skill gives, whoever cast it
     popped_at: float | None = None      # when the cooldown finished
     second: float | None = None         # seconds left in which a second press works
+    label: str = ""                     # the key it is on
 
 
 @dataclass
@@ -108,11 +113,19 @@ class Scene:
     side: list[str] = field(default_factory=list)       # small lines under the alert
     names: list[np.ndarray] = field(default_factory=list)       # pictures of the marked players' names, for the first line
     party: list[Row] = field(default_factory=list)
+    own: Row | None = None              # the player's row of it; outside a fight only when he was hurt himself
+    healer: bool = False                # the player is one
     dew: float | None = None
     stamina: float | None = None
     exhausted_for: float | None = None
     held_since: float = -1e9            # last weapon swap
     low: bool = False                   # the game's prompts stand lower than usual, so ours do as well
+
+    def rows(self, whose: str) -> list[Row]:
+        """The part of the list the player wants to see: "all", "me", "off" or else "auto", which is all of it for healers."""
+        if whose not in ("all", "me", "off"):
+            whose = "all" if self.healer else "me"
+        return self.party if whose == "all" else [self.own] if whose == "me" and self.own is not None else []
 
 
 class _Hand:
@@ -131,10 +144,12 @@ class _Member:
         self.announced = False
         self.down_since: float | None = None
         self.low_since: float | None = None
+        self.hurt_at = -1e9
         self.me = False
         self.warmth = 0.0                        # how orange his name is
         self.name: np.ndarray | None = None
         self.role = ""
+        self.badge = "", 0.0                     # what the sign of his role says, and since when
 
 
 class Tracker:
@@ -146,7 +161,7 @@ class Tracker:
         self.icon_shapes = [shape_of(_load(assets / "buffs" / f"{i}.png")) for i in ids]
         self.book = PromptBook(assets / "prompts.json")
         self.healer_looks = {
-            role: drawing_of(_load(assets / "skills" / f"{file}.png"))
+            role: emblem_of(_load(assets / "skills" / f"{file}.png"))
             for role, file in (("fan", "tab_to_umbrella"), ("umbrella", "tab_to_fan"))
         }
         # shown until the real icon has been seen once
@@ -163,6 +178,8 @@ class Tracker:
         clean = [_load_on_dark(p) for p in sorted((assets / "skills").glob("mystic_*.png"))]
         self.mystic_looks = [(drawing_of(p), p) for p in clean]      # live ones carry whatever lies behind them
         self.page = 0
+        self.both_pages = False
+        self.keys = Keys()                                  # of the slots; "<" marks the first page when both are shown
         self.buffs: dict[str, BuffTimer] = {}
         self.buffs_seen_at = -1e9
         self._no_buffs_since: float | None = None
@@ -218,8 +235,11 @@ class Tracker:
             for key, entry in data.get("icons", {}).items():
                 picture = self.store / "icons" / f"{key}.png"
                 if picture.exists():
+                    shape = shape_of(_load(picture))
+                    if max((float(shape @ s) for s in self.icon_shapes), default=0.0) >= SAME_ICON:
+                        continue                         # the program has come to know it since
                     self.icon_ids.append(key)
-                    self.icon_shapes.append(shape_of(_load(picture)))
+                    self.icon_shapes.append(shape)
                     self.buff_info.setdefault(key, {"name": entry.get("name", ""), "length": entry.get("length")})
         except (OSError, ValueError, TypeError):
             pass
@@ -363,7 +383,7 @@ class Tracker:
         if not s.visible or s.hand is None:
             return
         hand = max(self.hands, key=lambda h: float(h.look @ s.hand), default=None)
-        known = hand is not None and float(hand.look @ s.hand) >= 0.88
+        known = hand is not None and float(hand.look @ s.hand) >= SAME_WEAPON
         if not known and not s.sure:
             return                                   # a loading bar or a light menu page, not a weapon
         self.hud_seen = t
@@ -379,34 +399,48 @@ class Tracker:
             if not steady:
                 return
             hand = _Hand(s.hand)
+            near = [s.hand] if s.tab is None else emblems_near(s.tab)
             for role, look in self.healer_looks.items():
-                if float(look @ s.hand) > 0.85:
+                if max(float(look @ e) for e in near) >= SAME_WEAPON:
                     hand.role = role
                     for key, pictures in self.first_pictures[role].items():
                         hand.skills[key].picture = pictures[0]
                         hand.skills[key].looks = [(drawing_of(p), p) for p in pictures]
                     if role == "fan":
                         hand.skills["Q"].second_picture = self.second_look
+            away = bool(self.hands) and t - max(h.last_held for h in self.hands) > AWAY
+            if away or len(self.hands) == 2:
+                for m in self.members:
+                    m.role = ""                      # another character or style; the list says it again if it is still there
+            if away:
+                self.hands.clear()                   # the skills were gone and come back with a new weapon
             self.hands.append(hand)
+            self.keys.doubt()                        # and maybe with other keys
             if len(self.hands) > 2:
                 self.hands.remove(min(self.hands[:-1], key=lambda h: h.last_held))
         self._new_hand.clear()
         if hand is not self.held:
+            for timer in self.held.skills.values() if self.held is not None else ():
+                timer.follow_seen = -1e9             # the last pictures of a swap show the new weapon under the name of the old
             self.held, self._hand_since = hand, t
         hand.last_held = t
         if t - self._hand_since >= 0.15:
             for name, timer in hand.skills.items():
                 if name in s.slots:
                     timer.update(s.slots[name], t)
-        if s.page is not None:
+        if bool(s.first_page) != self.both_pages:
+            self.both_pages = not self.both_pages
+            self.mystic.clear()                      # what was taken for one page belongs to the other
+        if s.page is not None and not self.both_pages:
             self.page = s.page
-        for name in MYSTIC_SLOTS:
-            if name in s.slots:
-                timer = self.mystic.get((self.page, name))
-                if timer is None:
-                    timer = self.mystic[self.page, name] = SkillTimer()
-                    timer.looks = self.mystic_looks
-                timer.update(s.slots[name], t)
+        for page, slots in ((0, s.first_page), (1, s.slots)) if self.both_pages else ((self.page, s.slots),):
+            for name in MYSTIC_SLOTS:
+                if name in slots:
+                    timer = self.mystic.get((page, name))
+                    if timer is None:
+                        timer = self.mystic[page, name] = SkillTimer()
+                        timer.looks = self.mystic_looks
+                    timer.update(slots[name], t)
 
     def _buffs(self, readings: list, t: float) -> None:
         if readings or t - self.hud_seen > 0.3:
@@ -418,14 +452,18 @@ class Tracker:
         for r in readings:
             scores = np.array([shape @ r.shape for shape in self.icon_shapes])
             best = int(scores.argmax()) if len(scores) else -1
-            if best < 0 or scores[best] < SAME_ICON:
+            # thin drawings vary more, above all while they darken: such an icon may bring its own limits
+            limits = self.buff_info.get(self.icon_ids[best], {}) if best >= 0 else {}
+            running = best >= 0 and self.icon_ids[best] in self.buffs and t - self.buffs[self.icon_ids[best]].last_seen < 0.6
+            alike = limits.get("keep" if running and "keep" in limits else "alike", SAME_ICON)
+            if best < 0 or scores[best] < alike:
                 if r.mismatch > 0.05 or (best >= 0 and scores[best] > 0.62):
                     continue                        # covered or fading, not a new icon
                 self.unknown_icons.append((str(t), r.shape))
                 twins = [1 for _, shape in self.unknown_icons[-40:] if float(shape @ r.shape) > 0.93]
                 if len(twins) < 8:
                     continue
-                key = f"new{len([i for i in self.icon_ids if i.startswith('new')]) + 1}"
+                key = f"new{max((int(i[3:]) for i in self.icon_ids if i.startswith('new')), default=0) + 1}"
                 self.icon_ids.append(key)
                 self.icon_shapes.append(r.shape)
                 self.buff_info[key] = {"name": ""}
@@ -435,6 +473,8 @@ class Tracker:
             timer = self.buffs.get(key)
             if timer is None:
                 timer = self.buffs[key] = BuffTimer(key, info.get("length"))
+                if info.get("varies"):               # with the equipment: start from what is usual and measure
+                    timer.known_length = False
             timer.update(r, t)
 
     def _active(self, key: str, t: float) -> BuffTimer | None:
@@ -506,7 +546,11 @@ class Tracker:
         self._party_doubt = 0
         self.party_seen = t
         for m, r in zip(self.members, readings):
-            m.name, m.role = r.name, r.role or m.role
+            m.name = r.name
+            if r.role and r.role != m.badge[0]:
+                m.badge = r.role, t
+            if r.role and (not m.role or t - m.badge[1] > NEW_ROLE):
+                m.role = r.role
             if r.sure or r.down:                    # a flash can cover a tile: keep what was last seen
                 m.health = r.health
             if r.me is not None:
@@ -529,7 +573,7 @@ class Tracker:
             hurt = m.health < LOW and m.down_since is None
             m.low_since = (m.low_since or t) if hurt else None
             if m.health < 0.9 or m.down_since is not None:
-                self.hurt_at = t
+                self.hurt_at = m.hurt_at = t
         if all(r.me is None for r in readings):      # only the player's own name is orange
             warmest = max(self.members, key=lambda m: m.warmth)
             for m in self.members:
@@ -558,11 +602,15 @@ class Tracker:
         return 2 if len(self.members) <= 5 else 3
 
     @property
-    def _healer(self) -> bool:
+    def _heals(self) -> bool:
+        """What the badge in the list says; without it fan and umbrella, although they also belong to a damage style."""
         me = next((m for m in self.members if m.me), None)
-        if me is not None and me.role in ("damage", "tank"):
-            return False                             # fan and umbrella also belong to a damage style
-        return any(h.role for h in self.hands)
+        return me.role == "healer" if me is not None and me.role else any(h.role for h in self.hands)
+
+    @property
+    def _healer(self) -> bool:
+        """The one the advice about the umbrella is for."""
+        return self._heals and any(h.role for h in self.hands)
 
     def _fighting(self, t: float) -> bool:
         # a known prompt says so as well: with a bomb in hand the skills, the party and even the red of the boss bar go
@@ -649,7 +697,7 @@ class Tracker:
             # recalled just before the break, the umbrella still counts as out for a third of a second
             if step and (step != "收伞" or t - self._step_since >= 0.5):
                 self._say(step, t, gap=15)
-        elif self.near_since is not None and t - self.near_since > 0.2 and self._healer:
+        elif self.near_since is not None and t - self.near_since > 0.2:
             self._say("快气竭了", t, gap=45)
         if t - self.hud_seen > 1:
             self.umbrella_missing_since = None       # the skills were gone: start counting when they are back
@@ -679,7 +727,7 @@ class Tracker:
             return ""
         gone = t - self.exhausted_since
         if not self._healer:
-            return "气竭" if gone < 8 else ""
+            return "气竭" if self._break_left(t) > 0 else ""
         if not self._alive() or t - self.hud_seen > 1.5:
             return ""                                # on the ground or held: nothing can be thrown
         out = self._umbrella_out(t)
@@ -739,7 +787,9 @@ class Tracker:
         # a loading screen, a menu or a film takes everything away at once, and so does this
         if t - max(self.hud_seen, self.boss_seen, self.party_seen, self.prompt_seen) > 0.8:
             s.visible = False
-        s.dew, s.stamina, s.held_since, s.low = self.dew, self.stamina, self._hand_since, self.low
+        s.stamina, s.held_since, s.low = self.stamina, self._hand_since, self.low
+        if any(h.role for h in self.hands):          # other weapons have none, and dark ground in its place looks empty
+            s.dew = self.dew
         s.exhausted_for = t - self.exhausted_since if self.exhausted_since is not None else None
         s.cells = self._cells(t)
         s.chips = self._chips(t)
@@ -751,6 +801,9 @@ class Tracker:
         first = self._first_to_revive(t)
         for r in s.party:
             r.first = first is not None and r.number == first + 1 and r.place is not None
+            if r.me and (fight or t - self.members[r.number - 1].hurt_at < 4):
+                s.own = r
+        s.healer = self._heals
         s.alert, s.side = self._alerts(t)
         s.names = self._names
         return s
@@ -760,14 +813,16 @@ class Tracker:
         living = [m.health for m in self.members if m.down_since is None]
         hurt = sum(h < 0.65 for h in living)
         lowest = min(living, default=1.0)
-        for i, hand in enumerate(self.hands):
-            # fixed places from the first second on: fan left, umbrella right; otherwise in the order seen
-            n = {"fan": 0, "umbrella": 1}.get(hand.role, i)
+        # fixed places from the first second on: fan left, umbrella right; others in the order seen, where there is room
+        places_of = {"fan": 0, "umbrella": 1}
+        free = [n for n in (0, 1) if n not in [places_of.get(h.role) for h in self.hands]]
+        for hand in self.hands:
+            n = places_of[hand.role] if hand.role else free.pop(0)
             held = hand is self.held
             for key, timer in hand.skills.items():
                 state, left = timer.status(t)
                 picture = timer.second_picture if state == "again" and timer.second_picture is not None else timer.picture
-                cell = Cell(key, f"hand{n}", state, left, timer.total, picture, held, False, None, timer.ready_at)
+                cell = Cell(key, f"hand{n}", state, left, timer.total, picture, held, False, None, timer.ready_at, label=self.keys.names.get(key, key))
                 if hand.role == "umbrella" and key == "Q":
                     active = self._active("zengshang", t)
                     cell.effect = active.remaining(t) if active else None
@@ -795,11 +850,13 @@ class Tracker:
                 if not self._fighting(t):
                     cell.good = False
                 cells.append(cell)
-        for name in MYSTIC_SLOTS:
-            timer = self.mystic.get((self.page, name))
-            if timer is not None:
-                state, left = timer.status(t)
-                cells.append(Cell(name, "mystic", state, left, timer.total, timer.picture, True, False, None, timer.ready_at))
+        for page, group, mark in ((0, "mystic<", "<"), (1, "mystic", "")) if self.both_pages else ((self.page, "mystic", ""),):
+            for name in MYSTIC_SLOTS:
+                timer = self.mystic.get((page, name))
+                if timer is not None:
+                    state, left = timer.status(t)
+                    label = self.keys.names.get(mark + name, "" if mark else name)
+                    cells.append(Cell(name, group, state, left, timer.total, timer.picture, True, False, None, timer.ready_at, label=label))
         if t - self.hud_seen > 0.6:                  # the game shows no skills or greys them all out
             for cell in cells:
                 cell.good, cell.second = False, None
@@ -901,9 +958,9 @@ class Tracker:
             if step and main is None:
                 main = Alert(step, self._break_hint(step, t), "break", "now", self._break_left(t), BREAK + PER_HIT * HITS, self.exhausted_since)
             elif step:
-                side.append(f"气竭：{step}")
-        elif self.near_since is not None and self._fighting(t) and self._healer and self._alive() and t - self.hud_seen < 1.5:
-            hint = "准备收伞" if self._umbrella_out(t) else "准备丢伞"
+                side.append("首领气竭" if step == "气竭" else f"气竭：{step}")
+        elif self.near_since is not None and self._fighting(t) and self._alive() and t - self.hud_seen < 1.5:
+            hint = "留好爆发" if not self._healer else "准备收伞" if self._umbrella_out(t) else "准备丢伞"
             if main is None:
                 main = Alert("快气竭", hint, "soon", "soon", None, None, self.near_since)
             else:

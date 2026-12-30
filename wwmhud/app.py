@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
 from . import __version__  # noqa: E402
 from .capture import Capture, Shot  # noqa: E402
+from .keys import read_key  # noqa: E402
 from .ranking import Names, is_damage  # noqa: E402
 from .reader import HudReader  # noqa: E402
 from .timers import Banner  # noqa: E402
@@ -57,7 +58,7 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "offsets": {}}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}}
 
     def __init__(self, path: Path):
         self.path = path
@@ -66,6 +67,9 @@ class Settings:
             self.values.update(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             pass
+        if "party" in self.values["hidden"]:         # up to 0.3.4 the list was either shown or not
+            self.values["party"] = "off"
+            self.values["hidden"] = [n for n in self.values["hidden"] if n != "party"]
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +93,8 @@ class Engine:
         self._wake = threading.Event()
         self._texts: deque[Banner] = deque()
         self._meter: tuple | None = None             # the ranking panel and the names of the party, not read yet
+        self._plates: dict[str, np.ndarray] = {}     # the keys as the game writes them, not read yet
+        self._plates_at = 0.0
         self._text_wake = threading.Event()
         self._spoken: list[tuple[float, str]] = []
         self._told: dict[str, object] = {}
@@ -125,6 +131,10 @@ class Engine:
             if reading.meter is not None and self.tracker.members:
                 self._meter = reading.meter, [m.name for m in self.tracker.members if m.name is not None]
                 self._text_wake.set()
+            skills = reading.skills                  # not from a loading screen, whose light band also passes for the skill bar
+            if skills is not None and skills.sure and skills.labels and shot.t - self._plates_at >= (0.4 if self.tracker.keys.open else 2.0):
+                self._plates, self._plates_at = skills.labels, shot.t
+                self._text_wake.set()
             if fresh is not None:
                 self._texts.append(fresh)
                 self._text_wake.set()
@@ -158,6 +168,12 @@ class Engine:
                     self._read_ranking(names, *meter)
                 except Exception as error:  # noqa: BLE001
                     self.log(f"ranking error: {type(error).__name__}: {error}")
+            if not open_ and self._plates:
+                plates, self._plates = self._plates, {}
+                try:
+                    self._read_keys(reader, plates)
+                except Exception as error:  # noqa: BLE001
+                    self.log(f"key error: {type(error).__name__}: {error}")
 
     def _read_ranking(self, names: Names, panel, party: list[np.ndarray]) -> None:  # noqa: ANN001
         if not is_damage(names(panel.title)):
@@ -168,6 +184,19 @@ class Engine:
         if changed and self.tracker.places != self._told.get("places"):
             self._told["places"] = self.tracker.places
             self.log("damage ranking: " + " ".join(f"{i + 1}={p or '-'}" for i, p in enumerate(self.tracker.places)))
+
+    def _read_keys(self, reader, plates: dict[str, np.ndarray]) -> None:  # noqa: ANN001
+        keys, new = self.tracker.keys, False
+        with self.lock:
+            wanted = keys.wanted(list(plates))
+        for slot in wanted:
+            if self._texts:
+                break                                # a prompt cannot wait
+            name = read_key(reader.read, plates[slot])
+            with self.lock:
+                new = keys.heard(slot, name) or new
+        if new:
+            self.log("keys: " + " ".join(f"{slot}={name}" for slot, name in sorted(keys.names.items())))
 
     def _read_words(self, reader, tight, job: list) -> bool:  # noqa: ANN001
         """Reads a banner at once and again until it is clear which prompt it is. True when there is no more to do."""
@@ -238,6 +267,10 @@ class Engine:
         return target
 
 
+# whose health is shown, see Scene.rows
+WHOSE = (("自动：治疗看全队，其他只看自己", "auto"), ("全队", "all"), ("只显示自己", "me"), ("不显示", "off"))
+
+
 def tray_icon(colour: str) -> QIcon:
     pixmap = QPixmap(64, 64)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -302,19 +335,25 @@ class Program:
             item.toggled.connect(action)
             return item
 
+        def choice(title: str, options, now, action) -> None:  # noqa: ANN001
+            """One of several."""
+            entries = menu.addMenu(title)
+            group = QActionGroup(entries)
+            for label, value in options:
+                item = entries.addAction(label)
+                item.setCheckable(True)
+                item.setChecked(value == now)
+                item.triggered.connect(lambda _=False, v=value: action(v))
+                group.addAction(item)
+
         toggle("显示悬浮窗", True, self._set_visible)
         toggle("语音", self.voice.enabled, self._set_voice)
         for name, (_, _, title) in PANELS.items():
-            toggle(f"显示：{title}", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
+            if name != "party":
+                toggle(f"显示：{title}", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
+        choice("小队血量条", WHOSE, self.settings.values["party"], self._set_party)
         self.move_item = toggle("移动位置（拖完再点一次）", False, self._set_moving)
-        sizes = menu.addMenu("大小")
-        group = QActionGroup(sizes)
-        for percent in (70, 85, 100, 125, 150):
-            item = sizes.addAction(f"{percent}%")
-            item.setCheckable(True)
-            item.setChecked(abs(self.settings.values["scale"] * 100 - percent) < 1)
-            item.triggered.connect(lambda _=False, v=percent / 100: self._set_scale(v))
-            group.addAction(item)
+        choice("大小", [(f"{percent}%", percent) for percent in (70, 85, 100, 125, 150)], round(self.settings.values["scale"] * 100), lambda percent: self._set_scale(percent / 100))
         menu.addSeparator()
         toggle("识别整个屏幕（放录像测试用）", bool(self.settings.values["whole_screen"]), self._set_screen)
         toggle("录屏和截图时隐藏悬浮窗", bool(self.settings.values["hide_in_recordings"]), self._set_private)
@@ -341,6 +380,10 @@ class Program:
         hidden = set(self.settings.values["hidden"])
         hidden.discard(name) if on else hidden.add(name)
         self.settings.values["hidden"] = sorted(hidden)
+        self.settings.save()
+
+    def _set_party(self, whose: str) -> None:
+        self.settings.values["party"] = whose
         self.settings.save()
 
     def _set_scale(self, value: float) -> None:
@@ -383,7 +426,10 @@ class Program:
             if self._in_view:
                 self.voice.say(phrase)
             self.log(f"sound {phrase}" + ("" if self._in_view else "  (not played: another window is in front)"))
-        hidden = self.settings.values["hidden"]
+        hidden, whose = self.settings.values["hidden"], self.settings.values["party"]
+        scene.party = scene.rows(whose)
+        if whose == "off":
+            hidden = [*hidden, "party"]
         for name, panel in self.panels.items():
             show = self.moving or (self.visible and self._in_view and scene.visible and area is not None and name not in hidden)
             if area is not None and not self.moving:

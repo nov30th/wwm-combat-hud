@@ -913,5 +913,42 @@ def test_a_learned_icon_the_program_knows_by_now_is_dropped(tmp_path):
     shape = np.random.default_rng(3).normal(size=len(t.icon_shapes[0])).astype(np.float32)
     shape /= np.linalg.norm(shape)
     for i in range(10):
+        t.hud_seen = 100 + i / 10
         t.update(reading(100 + i / 10, buffs=[BuffReading(shape, 1.0, 0.0, None, "blue", 480, np.zeros((74, 50, 3), np.uint8))]))
     assert [i for i in t.icon_ids if i.startswith("new")] == ["new4", "new5"]      # and no number is given twice
+
+
+def test_scenery_is_not_learned_as_a_buff(tmp_path):
+    """The robes of a character on the page that shows him: 25 of them were stored in one evening."""
+    import json
+    import shutil
+
+    from wwmhud.tracker import Tracker
+    from wwmhud.vision.buffs import BuffReading
+
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    noise, shapes = np.random.default_rng(5), []
+    for _ in range(3):
+        shape = noise.normal(size=572).astype(np.float32)
+        shapes.append(shape / np.linalg.norm(shape))
+    picture = np.full((74, 50, 3), 120, np.uint8)
+
+    def watch(tracker, shape, start, length=None, skills=True):
+        for i in range(40):
+            now = start + i / 10
+            if skills:
+                tracker.hud_seen = now
+            tracker.update(reading(now, buffs=[BuffReading(shape, 1.0 if length is None else 1 - i / 10 / length, 0.0, None, "gold", 480, picture)]))
+        return [i for i in tracker.icon_ids if i.startswith("new")]
+
+    t = Tracker(assets, tmp_path)
+    assert watch(t, shapes[0], 100, skills=False) == []                  # no skills on the screen: a menu
+    assert watch(t, shapes[1], 110) == ["new1"]                          # in a fight it is shown, whatever it is
+    assert watch(t, shapes[2], 120, length=5) == ["new1", "new2"]
+    t.save_memory()
+    stored = json.loads((tmp_path / "learned.json").read_text(encoding="utf-8"))["icons"]
+    assert list(stored) == ["new2"] and stored["new2"]["length"] == pytest.approx(5, abs=0.5)        # but only what was seen running is kept
+    assert [i for i in Tracker(assets, tmp_path).icon_ids if i.startswith("new")] == ["new2"]
+    shutil.copy(tmp_path / "icons" / "new2.png", tmp_path / "icons" / "new7.png")
+    (tmp_path / "learned.json").write_text(json.dumps({"icons": {"new7": {"name": "", "length": None}}}), encoding="utf-8")
+    assert not [i for i in Tracker(assets, tmp_path).icon_ids if i.startswith("new")]                 # nor what older versions stored

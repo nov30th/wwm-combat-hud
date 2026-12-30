@@ -48,9 +48,13 @@ def test_the_call_panel_never_covers_the_games_own_words(program):
     assert places[0] > 575 and places[1] > 775      # where the instruction ends, at either height
 
 
-def test_a_second_of_fight_end_to_end(program):
+def test_a_second_of_fight_end_to_end(program, tmp_path):
     from wwmhud.capture import Shot
 
+    for _ in range(400):                             # on a busy machine the text recognition takes seconds to load
+        if any("text recognition ready" in f.read_text(encoding="utf-8") for f in (tmp_path / "logs").glob("*.log")):
+            break
+        time.sleep(0.05)
     regions = shots()
     program.capture.area, program.capture.mode = (0, 0, 3840, 2160), "window"
     for _ in range(30):

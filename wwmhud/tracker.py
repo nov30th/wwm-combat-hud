@@ -234,7 +234,7 @@ class Tracker:
             self.banners.memory.update({str(k): float(v) for k, v in data.get("windups", {}).items() if k not in shipped})
             for key, entry in data.get("icons", {}).items():
                 picture = self.store / "icons" / f"{key}.png"
-                if picture.exists():
+                if picture.exists() and entry.get("length"):         # up to 0.3.4 scenery was stored as well
                     shape = shape_of(_load(picture))
                     if max((float(shape @ s) for s in self.icon_shapes), default=0.0) >= SAME_ICON:
                         continue                         # the program has come to know it since
@@ -254,11 +254,13 @@ class Tracker:
                 continue
             timer = self.buffs.get(key)
             info = self.buff_info.get(key, {})
+            length = timer.length if timer is not None and timer.known_length else info.get("length")
+            if not length:
+                continue                             # nothing is known about it, and it may be no buff at all
             if timer is not None and timer.picture is not None:
                 ok, data = cv2.imencode(".png", timer.picture)
                 if ok:
                     (self.store / "icons" / f"{key}.png").write_bytes(data.tobytes())
-            length = timer.length if timer is not None and timer.known_length else info.get("length")
             icons[key] = {"name": info.get("name", ""), "length": length}
         data = {"windups": {k: round(v, 2) for k, v in self.banners.memory.items()}, "icons": icons}
         (self.store / "learned.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -459,6 +461,8 @@ class Tracker:
             if best < 0 or scores[best] < alike:
                 if r.mismatch > 0.05 or (best >= 0 and scores[best] > 0.62):
                     continue                        # covered or fading, not a new icon
+                if t - self.hud_seen > 0.3:
+                    continue                        # without the skills it is a menu: robes and planks pass for icons
                 self.unknown_icons.append((str(t), r.shape))
                 twins = [1 for _, shape in self.unknown_icons[-40:] if float(shape @ r.shape) > 0.93]
                 if len(twins) < 8:

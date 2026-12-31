@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from wwmhud.timers import DiceTimer, SceneTimer, BannerTracker, BuffTimer, SkillTimer
+from wwmhud.timers import Banner, DiceTimer, SceneTimer, BannerTracker, BuffTimer, SkillTimer
 from wwmhud.vision.buffs import BuffReading
 from wwmhud.vision.digits import Number
 from wwmhud.vision.prompt import PromptReading
@@ -381,3 +381,45 @@ def test_a_wrong_reading_now_and_then_does_not_move_a_countdown():
     s = SceneTimer()
     falling(s, 112.3, 100.0, 111.0, more=lambda t: [13] if round(t * 5) % 7 == 0 else [])
     assert s.end == pytest.approx(112.3, abs=0.5)
+
+
+def line_of(age: float, whole: float) -> float:
+    """What is read of the line of a prompt of a minute or more, as measured: nothing at first, then steps of one part in
+    a hundred."""
+    return round(100 * min(1.0, max(0.0, (age / whole - 0.034) / 0.95))) / 100
+
+
+def long_prompt(first: float, until: float, real: float = 65.0, known: float = 65.0, rate: int = 30, blank: int = -1) -> list[tuple[float, float, float]]:
+    """A prompt that appeared at 100 s and was first seen `first` seconds later: the time, what is shown, and what is right.
+    When it is seen appearing, its first two pictures are a flash. In picture `blank` nothing of its line is read."""
+    b = Banner(1, "gold", 100.0 + first, A, np.zeros((1, 1)), np.zeros((1, 1)), remembered=known)
+    out = []
+    for i in range(round(first * rate), int(until * rate)):
+        t = 100.0 + i / rate
+        b.add(PromptReading("gold", 0.0 if i - round(first * rate) == blank else 0.97 if i < 2 else line_of(i / rate, real), False, A, A), t)
+        out += [(u, b.status(u)[1], 100 + real - u) for u in (t, t + 0.5 / rate)]
+    return out
+
+
+@pytest.mark.parametrize("rate", [10, 30, 60])
+@pytest.mark.parametrize("first", [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 20.0])
+def test_the_number_of_a_long_prompt_is_right_and_only_ever_goes_down(first, rate):
+    shown_ = [(int(left), left - right) for t, left, right in long_prompt(first, 60.0, rate=rate) if t > 100 + first + (0 if first == 0 else 2)]
+    assert all(b <= a for (a, _), (b, _) in zip(shown_, shown_[1:]))
+    late = [wrong for _, wrong in shown_[8 * rate:]]                     # by then its line has come out
+    assert max(map(abs, late)) < (0.05 if first == 0 else 1.1)
+
+
+@pytest.mark.parametrize("blank", [0, 1, 7, 14, 40])
+@pytest.mark.parametrize("first", [4.0, 7.0, 12.0, 20.0])
+def test_a_single_picture_without_a_line_is_no_beginning(first, blank):
+    """It happens once in some thousand pictures, or while the prompt fades in again."""
+    assert max(abs(left - right) for t, left, right in long_prompt(first, 50.0, blank=blank) if t > 100 + first + 2) < 1.1
+
+
+@pytest.mark.parametrize("real,known", [(58.0, 65.0), (61.0, 48.0), (75.0, 65.0)])
+def test_a_long_prompt_that_takes_another_time_than_known_follows_its_line(real, known):
+    shown_ = long_prompt(0.0, 50.0, real, known)
+    assert max(abs(left - right) for t, left, right in shown_ if t > 120) < 1.5
+    numbers = [int(left) for t, left, _ in shown_ if t > 120]
+    assert sum(b > a for a, b in zip(numbers, numbers[1:])) <= 2

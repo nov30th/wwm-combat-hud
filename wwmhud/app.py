@@ -159,13 +159,17 @@ class Engine:
 
     def _log_scene(self, t: float) -> None:
         """What was found in the scene, once each, to check it against a recording later."""
-        dice, end = self.tracker.dice, self.tracker.bombs.end
+        dice, clock, read = self.tracker.dice, self.tracker.bombs_clock, self.tracker.bombs.end
         numbers = dice.numbers(t) if dice is not None else ()
-        found = {"dice": numbers if any(numbers) else None, "bombs": None if end is None else round(end)}
-        for what, value in found.items():
-            if value is not None and value != self._told.get(what) and not (what == "bombs" and abs(value - self._told.get(what, 0)) < 3):
-                self.log(f"dice: {' '.join(str(n or '?') for n in value)}" if what == "dice" else f"bombs go off in {end - t:.1f} s")
-                self._told[what] = value
+        if any(numbers) and numbers != self._told.get("dice"):
+            self._told["dice"] = numbers
+            self.log("dice: " + " ".join(str(n or "?") for n in numbers))
+        if clock is not None and clock != self._told.get("clock"):
+            self._told["clock"] = clock
+            self.log(f"bombs: by the clock they go off in {clock - t:.1f} s")
+        if read is not None and abs(read - self._told.get("read", -99.0)) > 3:
+            self._told["read"] = read
+            self.log(f"bombs: the red number says in {read - t:.1f} s" + ("" if clock is None else f", {read - clock:+.1f} s against the clock"))
 
     def _text_loop(self) -> None:
         from .vision.text import TextReader, tight

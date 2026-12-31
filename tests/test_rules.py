@@ -83,6 +83,11 @@ def test_a_line_that_scrolls_or_is_missing_is_known_by_its_title():
     assert not BOOK.explain("连续蝘蜓火", "全体集合到场地中央分摊伤害！", 1).sure      # other words under a known title
 
 
+def line_of(age, whole):
+    """What is read of a prompt's line. One of a minute or more shows nothing during its first seconds, then grows in steps."""
+    return age / whole if whole < 40 else round(100 * min(1.0, max(0.0, (age / whole - 0.034) / 0.95))) / 100
+
+
 def play(tracker, title, text, wind_up, burn, start=100.0, until=20.0, step=1 / 15, runs=7.0, seen=lambda age: True):
     """One boss prompt as the readers would report it: the line grows, burns back, and the banner goes."""
     from wwmhud.reader import HudReading
@@ -97,7 +102,7 @@ def play(tracker, title, text, wind_up, burn, start=100.0, until=20.0, step=1 / 
         age = t - start
         banner = None
         if age < wind_up + burn and seen(age):
-            reach = age / wind_up if age < wind_up else 1 - (age - wind_up) / runs
+            reach = line_of(age, wind_up) if age < wind_up else 1 - (age - wind_up) / runs
             banner = PromptReading("gold", min(1.0, max(0.0, reach)), age >= wind_up, letters, letters)
         r = HudReading(t, prompt=banner, prompt_read=True, boss=BossReading(0.9, 0.9, False), boss_read=True)
         fresh = tracker.update(r)
@@ -1116,9 +1121,14 @@ def test_nothing_is_looked_for_without_a_prompt_that_needs_it(tracker):
     assert tracker.banners.current is not None and tracker.looking(103.0) == ""
 
 
-def delivery(tracker, bombs=16.0, cast=None, again=None, dew=4.0, role="healer", hand="skills_fan_ready", more=lambda age: [], until=22.0):
-    """The delivery with its bombs, which go off at `bombs`. The player casts the circle at `cast` and presses again at
-    `again`; without dew the second press never lights up."""
+BOMBS = 33.0                                         # so long after the prompt, in every round recorded so far
+
+
+def delivery(tracker, cast=None, again=None, dew=4.0, role="healer", hand="skills_fan_ready", red=lambda age: True, more=lambda age: [], since_when=0.0, until=38.0, before=None,
+             seen=lambda age: True, boss=lambda age: True, down=lambda age: False, wipe=lambda age: False, route=("通货·金丝", "投币备货，转镜送货！", 65.0, BOMBS)):
+    """The delivery with its bombs. The player casts the circle at `cast` and presses again at `again`; without dew the second
+    press never lights up. `red`: when he has the number on the bombs in sight, `since_when`: the prompt was not seen earlier,
+    `seen`: when it is in sight at all, `boss`: when there is a boss bar, `down`: when he lies on the ground, `wipe`: when all ten do."""
     import math
     from dataclasses import replace
 
@@ -1130,77 +1140,162 @@ def delivery(tracker, bombs=16.0, cast=None, again=None, dew=4.0, role="healer",
     from wwmhud.vision.slots import SlotReading
 
     root = Path(__file__).resolve().parent.parent
-    skills = HudReader(root / "assets").slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{hand}.png")))
-    letters, calls, said, wanted = np.zeros((70, 940, 3), np.uint8), [], [], set()
+    read = {h: HudReader(root / "assets").slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{h}.png"))) for h in {hand, "skills_fan_ready", "skills_umbrella_q28"}}
+    letters, calls, said, wanted = np.zeros((70, 940, 3), np.uint8), [], [], {}
     letters[20:50, 200:700:7] = 255
-    usual, red, picture = np.eye(400)[0], np.eye(400)[1], np.zeros((120, 120, 3), np.uint8)
-    for i in range(int(until * 15)):
+    title, text, whole, bombs = route
+    usual, lit, picture = np.eye(400)[0], np.eye(400)[1], np.zeros((120, 120, 3), np.uint8)
+    for i in range(int((since_when - 1) * 15), int(until * 15)):
         age, t = i / 15, 100 + i / 15
+        held = read["skills_umbrella_q28" if before is not None and age < before else hand]
         since = age - cast if cast is not None else -1
         if since < 0 or since > 20:
             q = SlotReading("ready", None, usual, picture)
         elif 0.3 < since < 3.2 and dew >= 3 and (again is None or age < again):
-            q = SlotReading("ready", None, red, picture)
+            q = SlotReading("ready", None, lit, picture)
         else:
             q = SlotReading("cooldown", Number(math.floor(19.99 - since), False))
-        slots = {**skills.slots, "Q": q} if hand.startswith("skills_fan") else skills.slots
+        slots = {**held.slots, "Q": q} if held is read["skills_fan_ready"] else held.slots
         look = tracker.looking(t)
-        wanted.add(look)
+        wanted[round(age, 2)] = look
         left = bombs - age
-        beads = ([math.ceil(left)] * 2 if 0 < left < 12 else []) + more(age)
-        reads = {"party": raid(me_role=role)} if i % 2 else {"boss": FULL, "boss_read": True}
-        banner = tracker.update(reading(t, skills=replace(skills, slots=slots, dew=dew), prompt=PromptReading("gold", age / 65, False, letters, letters), prompt_read=True,
+        beads = ([math.ceil(left)] * 2 if 0 < left < 12 and red(age) else []) + more(age)
+        reads = {"party": [replace(m, down=True, health=0.0) if wipe(age) or m.me and down(age) else m for m in raid(me_role=role)]} if i % 2 else {"boss": FULL if boss(age) else None, "boss_read": True}
+        banner = tracker.update(reading(t, skills=replace(held, slots=slots, dew=dew), prompt=PromptReading("gold", line_of(age, whole), False, letters, letters) if age >= since_when and seen(age) else None, prompt_read=True,
                                         beads=beads if look == "beads" and i % 3 == 0 else None, **reads))
         if banner is not None:
-            tracker.set_text(banner, "通货·金丝", "投币备货，转镜送货！", 1.0, t)
-        said += [w for _, w in tracker.take_sounds()]
-        alert = tracker.scene(t).alert
-        if alert is not None and (not calls or calls[-1][1] != alert.call):
-            calls.append((round(age, 1), alert.call))
-    return calls, [w for w in said if w not in ("送货，搬炸弹", "补伞")], wanted
+            tracker.set_text(banner, title, text, 1.0, t)
+        said += [(round(age - bombs, 1), w) for _, w in tracker.take_sounds()]
+        scene = tracker.scene(t)
+        if scene.alert is not None and (not calls or calls[-1][1] != scene.alert.call):
+            calls.append((round(age - bombs, 1), scene.alert.call))
+    return calls, [(at, w) for at, w in said if w not in ("送货，搬炸弹", "换路送货，搬炸弹", "补伞")], wanted
+
+
+def near(at):
+    return pytest.approx(at, abs=0.15)
 
 
 def test_a_healer_is_led_through_the_bombs(tracker):
-    calls, said, _ = delivery(tracker, cast=14.2, again=16.6)
-    assert [c for _, c in calls] == ["送货 搬炸弹", "算珠 留着奶圈", "放奶圈 扇Q", "等炸完 再按", "再按扇Q", "送货 搬炸弹"]
-    when = dict((c, at) for at, c in calls)
-    assert when["算珠 留着奶圈"] < 7 and when["放奶圈 扇Q"] == pytest.approx(13.8, abs=0.5) and when["再按扇Q"] == pytest.approx(16.0, abs=0.5)
-    assert said == ["留奶圈", "放奶圈", "再按一次"]
+    calls, said, _ = delivery(tracker, cast=30.9, again=33.6)
+    assert calls[1:] == [(near(-10), "算珠 留着奶圈"), (near(-2.5), "放奶圈 扇Q"), (near(-2.1), "等炸完 再按"), (near(0), "再按扇Q"), (near(0.6), "送货 搬炸弹")]
+    assert said == [(near(-21), "留奶圈"), (near(-2.5), "放奶圈"), (near(-1), "一"), (near(0), "再按一次")]
+
+
+def test_who_has_no_circle_left_is_warned_three_seconds_before(tracker):
+    """In a real raid only 抬血 was heard, in the moment they went off: too late to do anything."""
+    calls, said, _ = delivery(tracker, cast=21.0, again=22.0)
+    assert calls[1:] == [(near(-10), "算珠要炸"), (near(-3), "准备抬血"), (near(0), "马上抬血"), (near(1.5), "送货 搬炸弹")]
+    assert said == [(near(-21), "留奶圈"), (near(-3), "准备抬血"), (near(-2), "二"), (near(-1), "一"), (near(0), "抬血")]
+
+
+def test_the_bombs_need_not_be_seen(tracker):
+    calls, said, wanted = delivery(tracker, red=lambda age: False)
+    assert [w for _, w in said] == ["留奶圈", "放奶圈", "一", "抬血"] and tracker.bombs.end is None
+    looked = [age for age, look in wanted.items() if look == "beads"]
+    assert looked[0] == pytest.approx(BOMBS - 14, abs=0.2) and looked[-1] == pytest.approx(BOMBS + 1, abs=0.2)     # only to compare the two
+
+
+def about(at):
+    return pytest.approx(at, abs=0.7)
+
+
+@pytest.mark.parametrize("late", [2.5, 4.0, 7.0, 15.0])
+@pytest.mark.parametrize("red", [True, False])
+def test_a_prompt_seen_late_is_timed_from_when_it_began(tracker, late, red):
+    """Right after a revival. Counted from when he saw it, 放奶圈 came after the bombs."""
+    _, said, _ = delivery(tracker, since_when=late, red=lambda age: red)
+    assert said == [(about(max(-21, late - BOMBS + 0.2)), "留奶圈"), (about(-2.5), "放奶圈"), (about(-1), "一"), (about(0), "抬血")]
+
+
+@pytest.mark.parametrize("gone", [(2.0, 5.0), (8.0, 9.0), (8.0, 12.0), (14.0, 17.0), (20.0, 22.0)])
+def test_the_clock_goes_on_while_the_prompt_is_covered(tracker, gone):
+    _, said, _ = delivery(tracker, seen=lambda age: not gone[0] < age < gone[1], red=lambda age: False)
+    assert said == [(about(-21), "留奶圈"), (near(-2.5), "放奶圈"), (near(-1), "一"), (near(0), "抬血")]
+
+
+@pytest.mark.parametrize("again", [None, 22.0])
+def test_a_boss_bar_that_stays_after_a_wipe_changes_nothing(tracker, again):
+    calls, said, _ = delivery(tracker, seen=lambda age: age < 12, boss=lambda age: age < 16 or again is not None and age > again, wipe=lambda age: 12 < age < 20, red=lambda age: False)
+    assert not {w for _, w in said} & {"放奶圈", "准备抬血", "一", "抬血"} and not {c for _, c in calls} & {"算珠 留着奶圈", "放奶圈 扇Q", "马上抬血"}
+
+
+@pytest.mark.parametrize("again", [None, 22.0])
+def test_after_a_wipe_the_bombs_are_forgotten(tracker, again):
+    """Nothing about them any more, neither while waiting nor in a new pull right after."""
+    calls, said, _ = delivery(tracker, seen=lambda age: age < 8, boss=lambda age: age < 9 or again is not None and age > again, down=lambda age: 8 < age < 14, red=lambda age: False)
+    assert [c for _, c in calls] == ["送货 搬炸弹"] and not {w for _, w in said} & {"留奶圈", "放奶圈", "准备抬血", "一", "抬血"}
+
+
+@pytest.mark.parametrize("cast", [None, 24.9])
+def test_the_other_route_has_its_own_time(tracker, cast):
+    _, said, _ = delivery(tracker, cast=cast, route=("通货·元宝", "飞天镜被封，换路送货！", 75.0, 36.9), until=42.0)
+    rest = [(near(-2.5), "放奶圈"), (near(-1), "一")] if cast is None else [(near(-3), "准备抬血"), (near(-2), "二"), (near(-1), "一")]
+    assert said == [(near(-21), "留奶圈"), *rest, (near(0), "抬血")]
+
+
+def test_a_circle_that_gets_ready_in_the_last_seconds(tracker):
+    _, said, _ = delivery(tracker, cast=11.5)                            # ready again 1.5 s before
+    assert said == [(near(-21), "留奶圈"), (near(-2.5), "准备抬血"), (pytest.approx(-1.6, abs=0.25), "放奶圈"), (near(-1), "一"), (near(0), "抬血")]
+
+
+@pytest.mark.parametrize("cast", [12.5, 12.7, 12.9])
+def test_nothing_talks_over_the_moment_they_go_off(tracker, cast):
+    """Ready half a second before is too late to be followed."""
+    _, said, _ = delivery(tracker, cast=cast)
+    assert "放奶圈" not in [w for _, w in said] and said[-2:] == [(near(-1), "一"), (near(0), "抬血")]
+
+
+def test_a_second_press_that_is_about_to_run_out_is_not_called_for(tracker):
+    calls, said, _ = delivery(tracker, cast=30.2)                        # it ends 0.2 s after the bombs
+    assert said[-1] == (near(0), "抬血") and "再按一次" not in [w for _, w in said] and "马上抬血" in [c for _, c in calls]
+
+
+@pytest.mark.parametrize("off", [-2.0, 2.0])
+def test_the_red_number_overrules_a_clock_that_is_wrong(tracker, off):
+    title, text, whole, _ = ("通货·金丝", "投币备货，转镜送货！", 65.0, BOMBS)
+    _, said, _ = delivery(tracker, route=(title, text, whole, BOMBS + off))
+    assert said[-3:] == [(about(-2.5), "放奶圈"), (about(-1), "一"), (about(0), "抬血")]
 
 
 def test_without_dew_there_is_no_second_press(tracker):
-    calls, said, _ = delivery(tracker, cast=14.2, dew=1.0)
+    calls, said, _ = delivery(tracker, cast=31.2, dew=1.0)
     assert [c for _, c in calls] == ["送货 搬炸弹", "算珠 留着奶圈", "放奶圈 扇Q", "等炸完 抬血", "马上抬血", "送货 搬炸弹"]
-    assert said == ["留奶圈", "放奶圈", "抬血"]
+    assert [w for _, w in said] == ["留奶圈", "放奶圈", "一", "抬血"]
 
 
 def test_a_second_press_wasted_before_the_bombs_is_followed_by_a_call_to_heal(tracker):
-    calls, said, _ = delivery(tracker, cast=14.2, again=15.0)
-    assert [c for _, c in calls][-3:] == ["等炸完 抬血", "马上抬血", "送货 搬炸弹"] and said[-1] == "抬血"
+    calls, said, _ = delivery(tracker, cast=31.2, again=32.0)
+    assert [c for _, c in calls][-3:] == ["等炸完 抬血", "马上抬血", "送货 搬炸弹"] and said[-1][1] == "抬血"
 
 
 @pytest.mark.parametrize("dew,last", [(4.0, ["再按扇Q", "再按一次"]), (1.8, ["马上抬血", "抬血"])])
 def test_a_circle_cast_in_the_last_moment_is_not_guessed_about(tracker, dew, last):
     """The second press lights up half a second after the first, and by then the bombs have gone off."""
-    calls, said, _ = delivery(tracker, cast=15.9, dew=dew)
-    assert calls[-2][1] == last[0] and said == ["留奶圈", "放奶圈", last[1]]
+    calls, said, _ = delivery(tracker, cast=32.9, dew=dew)
+    assert calls[-2][1] == last[0] and [w for _, w in said] == ["留奶圈", "放奶圈", "一", last[1]]
 
 
-def test_a_healer_who_never_casts_is_told_to_heal(tracker):
-    calls, said, _ = delivery(tracker)
-    assert [c for _, c in calls][-3:] == ["放奶圈 扇Q", "马上抬血", "送货 搬炸弹"] and said == ["留奶圈", "放奶圈", "抬血"]
+def test_a_circle_cast_much_too_early_does_not_count(tracker):
+    calls, _, _ = delivery(tracker, cast=24.0)
+    assert "等炸完 再按" not in [c for _, c in calls] and (near(-3), "准备抬血") in calls
+
+
+def test_the_umbrella_in_hand_is_called_out_in_time(tracker):
+    _, said, _ = delivery(tracker, before=29.5, cast=31.0, again=33.5)
+    assert [(at, w) for at, w in said if w == "换扇子"] == [(near(-5), "换扇子")]
 
 
 @pytest.mark.parametrize("hand", ["skills_fan_ready", "skills_sword_again"])
 def test_nobody_but_a_healer_pays_for_the_bombs(tracker, hand):
     calls, said, wanted = delivery(tracker, role="damage", hand=hand)
-    assert [c for _, c in calls] == ["送货 搬炸弹"] and said == [] and wanted == {""}
+    assert [c for _, c in calls] == ["送货 搬炸弹"] and said == [] and set(wanted.values()) == {""}
 
 
-def test_other_numbers_during_the_delivery_say_nothing(tracker):
+def test_other_numbers_during_the_delivery_change_nothing(tracker):
     g = np.random.default_rng(3)
-    calls, said, wanted = delivery(tracker, bombs=99.0, more=lambda age: [int(g.integers(1, 14))] if g.random() < 0.06 else [])
-    assert [c for _, c in calls] == ["送货 搬炸弹"] and said == [] and "beads" in wanted
+    _, said, _ = delivery(tracker, red=lambda age: False, more=lambda age: [int(g.integers(1, 14))] if g.random() < 0.06 else [])
+    assert said == [(near(-21), "留奶圈"), (near(-2.5), "放奶圈"), (near(-1), "一"), (near(0), "抬血")]
 
 
 def test_the_call_makes_room_once_for_a_marker_behind_it(tracker):

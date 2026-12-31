@@ -46,9 +46,9 @@ GROUND = [f"{n}号地" for n in "一二三四五六"]
 WRITTEN = "壹贰叁肆伍陆"
 
 # The bombs of 妙算 leave everybody with a fifth of his health. The circle has to stand when they go off, and the second
-# press that belongs to it has to come after that, so it may not be cast earlier than this many seconds before.
-CIRCLE = 2.2
-
+# press that belongs to it has to come after that, so it is called so many seconds before. Its cooldown is 20 s: whoever
+# uses it later than AHEAD has none when they go off. From NEAR on nothing else matters as much.
+CIRCLE, AHEAD, NEAR = 2.5, 21.0, 10.0
 
 @dataclass
 class Cell:
@@ -245,7 +245,7 @@ class Tracker:
         self._counted: dict[str, int] = {}                  # the last number of each countdown
         self.unknown_icons: list[tuple[str, np.ndarray]] = []
         self.dice, self._dice_of, self._dice_told = None, 0, 0      # the numbers for one prompt, which one, and what was said
-        self.bombs, self._bombs_of = SceneTimer(), 0
+        self.bombs, self.bombs_clock, self._bombs_of = SceneTimer(), None, 0      # what is read on them, and what the clock says
         self._bomb_said, self._healed_for, self._dry, self._lit_at, self._dew_then = "", None, False, -1e9, 0.0
         self._marks, self._kept_free = 0, set()             # prompts with one of the game's markers behind their words
         self._load_memory()
@@ -331,9 +331,16 @@ class Tracker:
             return ""
         if meaning.dice and (b.hit_at is None or t < b.hit_at):
             return "dice"
-        return "beads" if meaning.beads and self._healer and self._alive() else ""
+        if not meaning.beads or not self._healer or not self._alive():
+            return ""
+        # the clock knows it better, the number is only compared with it; without the start of the prompt it is all there is
+        return "beads" if self._bombs_of == b.id and (self.bombs_clock is None or -1 < self.bombs_clock - t < 14) else ""
 
     def _in_the_scene(self, r: HudReading) -> None:
+        wiped = len(self.members) > 1 and all(m.down_since is not None for m in self.members)
+        if wiped or not self._fighting(r.t):         # no bombs any more, and none in the next pull
+            self.bombs_clock = None
+            self.bombs.clear()
         b = self.banners.current
         meaning = self.meanings.get(b.id) if b is not None else None
         if meaning is None:
@@ -348,11 +355,16 @@ class Tracker:
             if first not in (0, self._dice_told) and (b.hit_at is None or b.hit_at - r.t > 0.6):
                 self._dice_told = first
                 self._say(GROUND[first - 1], r.t, gap=0.0)
-        if r.beads is not None and meaning.beads:
+        if meaning.beads:
             if self._bombs_of != b.id:
-                self.bombs.clear()
                 self._bombs_of = b.id
-            self.bombs.update(r.beads, r.t)
+                if max(self.bombs_clock or 0.0, self.bombs.end or 0.0) < r.t:      # else it is the same prompt, back in sight
+                    self.bombs_clock = None
+                    self.bombs.clear()
+            if b.begun is not None and (self.bombs_clock is None or abs(b.begun + meaning.beads - self.bombs_clock) > 1):
+                self.bombs_clock = b.begun + meaning.beads
+            if r.beads is not None:
+                self.bombs.update(r.beads, r.t)
 
     def _numbers(self, b: Banner, t: float) -> tuple[int, ...]:
         """What the dice for this prompt say, 0 for a number that is not certain; empty when none is."""
@@ -391,35 +403,43 @@ class Tracker:
     def _fan_q(self) -> SkillTimer | None:
         return next((h.skills["Q"] for h in self.hands if h.role == "fan"), None)
 
+    @property
+    def bombs_end(self) -> float | None:
+        """When the bombs go off. They always do so the same time after the prompt appeared; the red number on them only
+        counts where it says something else, because then the prompt was not seen from its start."""
+        clock, read = self.bombs_clock, self.bombs.end
+        return read if clock is None or read is not None and abs(read - clock) > 1 else clock
+
     def _bomb_step(self, t: float) -> str:
         """What a healer should do about the bombs: keep the circle, cast it, hold the second press back, press again."""
-        end = self.bombs.end
-        if end is None or not self._healer or not self._alive() or not -3.0 < end - t < 14:
+        end = self.bombs_end
+        if end is None or not self._healer or not self._alive() or not -3.0 < end - t < AHEAD:
             return ""
-        q = self._fan_q()
+        q, left = self._fan_q(), end - t
         second = q.second_left(t) if q is not None else None
-        standing = second is not None and second > 0             # cast less than three seconds ago
-        if not standing:
+        if second is None or second <= 0:
             self._dew_then = self.dew or 0.0
-        if standing and q.status(t)[0] == "again" and q.follow_seen - q.follow_since >= 0.05:
-            self._lit_at = t
-            if end > t:
-                return "wait"
-            self._healed_for = end                   # it could be pressed after they went off, and that is all there is to do
-            return "again"
-        if standing and SECOND_PRESS - second < 0.6:             # it takes up to half a second to light up
-            return "wait" if self._dew_then > 1.5 else "single"
-        if end <= t:
-            return "late" if end - t > -1.5 and (self._healed_for is None or abs(self._healed_for - end) > 2) else ""
-        if standing:
-            return "single"
+        if second is not None and second > max(left, 0.0):       # cast a moment ago: it still counts when they go off
+            # with less than half a second left for it, it is better to call for any other heal
+            if q.status(t)[0] == "again" and q.follow_seen - q.follow_since >= 0.05 and (left > 0 or second > 0.5 or self._healed_for == end):
+                self._lit_at = t
+                if left > 0:
+                    return "wait"
+                self._healed_for = end               # it could be pressed after they went off, and that is all there is to do
+                return "again"
+            if SECOND_PRESS - second < 0.6:          # it takes up to half a second to light up
+                return "wait" if self._dew_then > 1.5 else "single"
+            if left > 0:
+                return "single"
+        if left <= 0:
+            return "late" if left > -1.5 and (self._healed_for is None or abs(self._healed_for - end) > 2) else ""
         state, cooldown = q.status(t) if q is not None else ("unknown", 0.0)
-        if state == "cooldown" and cooldown > min(end - t - 0.2, 0.3):
-            return "none" if cooldown > end - t - 0.2 else "soon" if end - t <= CIRCLE else "keep"
-        return "cast" if end - t <= CIRCLE else "keep"
+        if state in ("cooldown", "again") and cooldown > min(left - 0.2, 0.3):
+            return "none" if cooldown > left - 0.2 else "soon" if left <= CIRCLE else "keep"
+        return "cast" if left <= CIRCLE else "keep"
 
     def _bomb_alert(self, step: str, t: float) -> Alert:
-        end = self.bombs.end
+        end = self.bombs_end
         left, since = max(0.0, end - t), end - CIRCLE
         self._dry = self.dew is not None and self.dew < (DEW - 0.05 if self._dry else DEW - 0.5)      # it comes in small steps
         if step == "again":
@@ -429,13 +449,32 @@ class Tracker:
         if step in ("wait", "single"):
             why = "第二下已经用掉了" if t - self._lit_at < SECOND_PRESS else "露水不够 3 滴，按不出第二下"
             call, hint = ("等炸完 再按", "第二下留到炸完，现在先别按") if step == "wait" else ("等炸完 抬血", why + "，准备别的奶")
-            return Alert(call, hint, "heal", "windup", left, 13.0, since)
+            return Alert(call, hint, "heal", "windup", left, NEAR, since)
         if step in ("cast", "soon"):
-            return Alert("放奶圈 扇Q" if step == "cast" else "扇Q 一好就放", "炸完马上再按一次", "heal", "windup", left, 13.0, since)
-        hint = "扇Q 来不及转好，准备别的奶" if step == "none" else "攒够 3 滴露水，不然扇Q 按不出第二下" if self._dry else "留着扇Q 和 3 滴露水；炸前两秒放，炸完再按"
-        if step == "keep" and left < 6 and self.held is not None and self.held.role != "fan":
+            return Alert("放奶圈 扇Q" if step == "cast" else "扇Q 一好就放", "炸完马上再按一次", "heal", "windup", left, NEAR, since)
+        if step == "none":
+            return Alert("准备抬血" if left <= 3 else "算珠要炸", "炸完全队只剩两成血；扇Q 没转好，准备别的奶", "heal", "windup", left, NEAR, end - (3 if left <= 3 else NEAR))
+        hint = "攒够 3 滴露水，不然扇Q 按不出第二下" if self._dry else "留着扇Q 和 3 滴露水；炸前两秒放，炸完再按"
+        if left < 6 and self.held is not None and self.held.role != "fan":
             hint = "先按 TAB 换到扇子"
-        return Alert("算珠 留着奶圈" if step == "keep" else "算珠要炸", hint, "heal", "windup", left, 13.0, end - 13.0)
+        return Alert("算珠 留着奶圈", hint, "heal", "windup", left, NEAR, end - NEAR)
+
+    def _bomb_calls(self, t: float) -> None:
+        """Spoken: keep it, a warning some seconds before they go off, the last seconds, and what to do right after."""
+        step, end = self._bomb_step(t), self.bombs_end
+        left = end - t if step else 0.0
+        if step == "none" and 0 < left <= 3:
+            step = "ready"
+        if step != self._bomb_said:
+            self._bomb_said = step
+            if step == "cast" and left < 0.9:        # too late to be followed, and it would talk over what comes at zero
+                step = ""
+            self._say({"keep": "留奶圈", "cast": "放奶圈", "ready": "准备抬血", "soon": "准备抬血", "again": "再按一次", "late": "抬血"}.get(step, ""), t, gap=15 if step == "keep" else 2)
+        if step == "keep" and left < 5 and self.held is not None and self.held.role != "fan":
+            self._say("换扇子", t, gap=15)
+        n = math.ceil(left)
+        if left > 0 and (n == 1 or n == 2 and step == "ready"):
+            self._say(COUNT[n - 1], t, gap=3)
 
     def set_text(self, banner: Banner, title: str, text: str, score: float, t: float, final: bool = True) -> bool:
         """Takes what was read. While it is not `final`, doubtful words are shown but not spoken: they may still be
@@ -836,10 +875,7 @@ class Tracker:
             timed = meaning is not None and (meaning.kind in TIMED or meaning.beep or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
             if phase == "windup" and left is not None and timed:
                 self._count(str(b.id), left, t, t - b.started, meaning.sure, meaning.dice > 0)
-        step = self._bomb_step(t)
-        if step != self._bomb_said:
-            self._bomb_said = step
-            self._say({"keep": "留奶圈", "cast": "放奶圈", "again": "再按一次", "late": "抬血"}.get(step, ""), t, gap=10 if step == "keep" else 2)
+        self._bomb_calls(t)
         f = self.follow
         if f is not None and f.due is not None and f.stage.kind in TIMED:
             self._count(f"{f.banner.id} {f.since:.2f}", f.due - t, t, t - f.since, True, self.meanings[f.banner.id].dice > 0)
@@ -1155,12 +1191,15 @@ class Tracker:
             else:
                 side.append(f"快气竭：{hint}")
         step = self._bomb_step(t)
-        if step and (main is None or main.kind not in TIMED):
+        left = self.bombs_end - t if step else 0.0
+        if left > NEAR:
+            side.append(f"{'留着扇Q，' if step == 'keep' else ''}算珠  {left:.0f}")
+        elif step and (main is None or main.kind not in TIMED):
             if main is not None:
                 side.append(main.call if main.left is None else f"{main.call}  {main.left:.0f}")
             main = self._bomb_alert(step, t)
-        elif step and self.bombs.end > t:
-            side.append(f"算珠  {self.bombs.end - t:.0f}")
+        elif left > 0:
+            side.append(f"算珠  {left:.0f}")
         return main, side
 
 

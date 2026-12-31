@@ -59,7 +59,7 @@ class Meaning:
     dice: int = 0        # so many dice say which ground to go to
     own: bool = False    # they are over the player's head, not over the boss
     throw: float = 0.0   # they are always thrown again so long after the prompt appears
-    beads: bool = False  # bombs with a countdown fall while it runs
+    beads: float = 0.0   # so long after it appears bombs go off; five rounds agreed within a fifth of a second
     sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
     doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
 
@@ -159,7 +159,7 @@ class PromptBook:
                 entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""),
                 "" if entry.get("varies") else key, Stage.of(entry.get("then")),
                 entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), entry.get("wide", 0), entry.get("look", False),
-                entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", False), sure, not sure,
+                entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", 0.0), sure, not sure,
             )
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)

@@ -111,8 +111,19 @@ def test_all_words_are_about_equally_loud():
     sys.path.insert(0, str(ROOT / "tools"))
     from make_voice import loudness
 
-    levels = [loudness(p) for p in SOUNDS.glob("say_*.wav")]
+    numbers = {voice.file_name(n) for n in voice.COUNT}
+    levels = [loudness(p) for p in SOUNDS.glob("say_*.wav") if p.name not in numbers]
     assert max(levels) - min(levels) < 4
+
+
+def test_three_and_two_are_heard_as_well_as_one():
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from make_voice import _load, heard
+
+    three, two, one = (heard(x, shape.framerate) for shape, x in (_load(SOUNDS / voice.file_name(n)) for n in "三二一"))
+    assert abs(three - one) < 1 and abs(two - one) < 1
 
 
 # ---- tones ---------------------------------------------------------------------------------------

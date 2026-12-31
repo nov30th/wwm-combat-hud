@@ -247,6 +247,10 @@ class BuffTimer:
 # lines of 1.5 to 39 s in 4K and 1080p; the banner leaves 0.4 s after the line is empty.
 RUN_START, RUN_OVER = 0.99, -0.024
 
+# The line of a prompt of a minute or more shows nothing during the first 3.4% of its time, and reads as full after 98.4%.
+# Measured on five of 61 to 81 s in two recordings, right to a fifth of a second.
+HIDDEN, GROWS = 0.034, 0.95
+
 
 @dataclass
 class Banner:
@@ -271,6 +275,9 @@ class Banner:
     last_seen: float = 0.0
     speed_known: bool = False
     remembered: float | None = None    # wind-up of this same text last time
+    begun: float | None = None         # when a long prompt appeared, which may be before it was first seen
+    joined: bool = False               # it was seen from the start, or so it seemed, but had been running for a moment
+    odd: bool = False                  # it does not take as long as last time
     replaced: bool = False
     ink: float = 0.0                   # how much text was readable when it was stored
 
@@ -311,9 +318,7 @@ class Banner:
 
     def _fit(self, t: float) -> None:
         if self.remembered and self.remembered > 40:
-            # more than a minute long: it moves a few pixels a second, too little to measure a speed, but its length
-            # says how much is left
-            self.full_at = t + self.remembered * (1 - self.points[-1][1])
+            self._time_long(t)
             return
         # The first moments are a flash; after that the line moves evenly. Only recent points
         # count, so if the game ever changes speed the countdown follows within half a second.
@@ -335,6 +340,34 @@ class Banner:
                     return
         if not self.speed_known and self.remembered:
             self.full_at = self._expected(t)
+
+    def _time_long(self, t: float) -> None:
+        """A minute or more: too slow to measure a speed, and read in steps worth more than half a second. So it is timed from
+        its start. Its line says whether it had been running before it was seen, right after a revival or when something
+        covered it, and whether it takes as long as it should."""
+        whole = self.remembered
+        line = [(a, HIDDEN + GROWS * b) for a, b in self.points[-240:] if b > 0.01 and a > max(t - 8, self.started + 0.15)]
+        fresh = float(np.median([b for _, b in self.points[:15]])) < 0.005         # its line had not come out yet
+        begun = self.started if fresh else None
+        if line and (not fresh or len(line) >= 12):
+            at, share = np.array(line).T
+            start = float(np.median(at - whole * share))
+            if fresh and not self.joined:
+                if t - self.started < 10 and -HIDDEN * whole - 1 < start - self.started < -1:
+                    self.joined = True
+                elif abs(start - self.started) > 1.5:
+                    self.odd = True
+            if self.joined or not fresh:
+                begun = start
+            elif self.odd:
+                whole = float(np.median((at - self.started) / share))
+        if begun is None:                            # its first two pictures are often a flash
+            self.full_at = self._expected(t) if len(self.points) > 2 else self.started + whole
+            return
+        if self.begun is None or abs(begun - self.begun) > 0.35:       # both stay put, so that the number does not flicker
+            self.begun = begun
+        if self.full_at is None or abs(self.begun + whole - self.full_at) > (0.6 if self.odd else 0.01):
+            self.full_at = self.begun + whole
 
     def _expected(self, t: float) -> float:
         """When a line of known length is full. It may have been running already when it was first seen, for example

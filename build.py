@@ -46,5 +46,5 @@ if __name__ == "__main__":
     built = ROOT / "build" / "out" / f"wwm-hud-{__version__}.exe"
     target = dist / built.name
     shutil.copy2(built, target)                      # the version is in the name, so a running older copy is never in the way
-    shutil.copy(ROOT / "README.md", dist / "使用说明.md")
+    shutil.copy(ROOT / "docs" / "manual.md", dist / "使用说明.md")
     print(f"done: {target}  ({target.stat().st_size / 1e6:.0f} MB)")

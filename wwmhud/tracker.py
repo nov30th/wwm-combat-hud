@@ -11,6 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .course import Coming, Course
 from .keys import Keys
 from .prompts import Meaning, PromptBook, Stage
 from .ranking import places
@@ -50,6 +51,13 @@ WRITTEN = "壹贰叁肆伍陆"
 # uses it later than AHEAD has none when they go off. From NEAR on nothing else matters as much.
 CIRCLE, AHEAD, NEAR = 2.5, 21.0, 10.0
 
+# Other attacks hurt nearly everybody as well, and there the circle comes right after the hit. Cast less than KEEP before
+# one it is not back in time. It is tempting to cast it whenever it is ready: in a raid of 19 minutes it was there for 5 of
+# 29 such hits, and 24 of 41 casts found the group at more than nine tenths of its health.
+KEEP = 18.0
+KEEP_HURT = 12.0        # the same while half of them are hurt: cast now it is back soon after the hit, and until then it helps
+
+
 @dataclass
 class Cell:
     key: str
@@ -64,6 +72,7 @@ class Cell:
     popped_at: float | None = None      # when the cooldown finished
     second: float | None = None         # seconds left in which a second press works
     label: str = ""                     # the key it is on
+    keep: float | None = None           # better not now: seconds until the whole group needs it
 
 
 @dataclass
@@ -143,6 +152,7 @@ class Scene:
     low: bool = False                   # the game's prompts stand lower than usual, so ours do as well
     words: Words | None = None
     ground: np.ndarray | None = None    # a tiny picture of what is behind those words
+    coming: list[Coming] = field(default_factory=list)          # what the boss does after that, nearest first
 
     def rows(self, whose: str) -> list[Row]:
         """The part of the list the player wants to see: "all", "me", "off" or else "auto", which is all of it for healers."""
@@ -183,6 +193,11 @@ class Tracker:
         self.icon_ids = ids
         self.icon_shapes = [shape_of(_load(assets / "buffs" / f"{i}.png")) for i in ids]
         self.book = PromptBook(assets / "prompts.json")
+        self.course = Course(assets / "orders.json")
+        self._heard, self._updated = (0, ""), 0.0           # the last prompt the script was told of and how, see _in_order
+        self._kept, self._kept_for = False, -1e9            # told to keep the circle, and for a hit at that time
+        self._hit_for = -1e9                                # the last hit that has landed, as the clock had it
+        self._healths: deque[tuple[float, float]] = deque(maxlen=40)          # of the whole group, to see a hit land
         self.healer_looks = {
             role: emblem_of(_load(assets / "skills" / f"{file}.png"))
             for role, file in (("fan", "tab_to_umbrella"), ("umbrella", "tab_to_fan"))
@@ -318,8 +333,42 @@ class Tracker:
                     self._kept_free.add(on.id)
         self._in_the_scene(r)
         self._second_stage(r.t)
+        self._in_order(r.t)
         self._voice(r.t)
         return fresh
+
+    # ---- what comes next -------------------------------------------------------------------------
+
+    def _in_order(self, t: float) -> None:
+        """Keeps the known order of attacks in step with the fight."""
+        passed, self._updated = min(max(0.0, t - self._updated), 0.5), t
+        gone = t - max(self.boss_seen, self.prompt_seen)
+        if self._all_down() or gone > (4 if self.course.health < 0.04 else 25):     # a glance at another window does not end a fight
+            self.course.clear()
+            return
+        b = self.banners.current
+        if b is not None and b.id == self._heard[0] and b.begun is not None and abs(b.begun - self.course.since) > 1:
+            self.course.correct(b.begun)
+        if self.exhausted_since is not None:
+            self.course.pause(t, self._break_left(t), passed)
+
+    def _place_it(self, b: Banner, meaning: Meaning) -> None:
+        """Tells the order which prompt this is, once, and again when it is known better."""
+        if meaning.known and self._heard != (b.id, meaning.known):
+            self._heard = b.id, meaning.known
+            self.course.heard(meaning.known, b.begun or b.started)
+
+    def _all_down(self) -> bool:
+        return len(self.members) > 1 and all(m.down_since is not None for m in self.members)
+
+    def _keep(self, t: float) -> float | None:
+        """Seconds until nearly everybody is hurt, when the healing circle would not be back for that if it was cast now."""
+        if not self._healer or not self._alive() or not self._fighting(t):
+            return None
+        living = [m.health for m in self.members if m.down_since is None]
+        most = KEEP_HURT if 2 * sum(h < 0.65 for h in living) >= max(1, len(living)) else KEEP
+        nearest = min((w for w in self.course.wounds(t) if abs(t + w - self._hit_for) > 4), default=None)
+        return nearest if nearest is not None and nearest < most else None
 
     # ---- things in the scene itself --------------------------------------------------------------
 
@@ -337,8 +386,7 @@ class Tracker:
         return "beads" if self._bombs_of == b.id and (self.bombs_clock is None or -1 < self.bombs_clock - t < 14) else ""
 
     def _in_the_scene(self, r: HudReading) -> None:
-        wiped = len(self.members) > 1 and all(m.down_since is not None for m in self.members)
-        if wiped or not self._fighting(r.t):         # no bombs any more, and none in the next pull
+        if self._all_down() or not self._fighting(r.t):         # no bombs any more, and none in the next pull
             self.bombs_clock = None
             self.bombs.clear()
         b = self.banners.current
@@ -469,7 +517,7 @@ class Tracker:
             self._bomb_said = step
             if step == "cast" and left < 0.9:        # too late to be followed, and it would talk over what comes at zero
                 step = ""
-            self._say({"keep": "留奶圈", "cast": "放奶圈", "ready": "准备抬血", "soon": "准备抬血", "again": "再按一次", "late": "抬血"}.get(step, ""), t, gap=15 if step == "keep" else 2)
+            self._say({"keep": "先留奶圈", "cast": "放奶圈", "ready": "准备抬血", "soon": "准备抬血", "again": "再按一次", "late": "抬血"}.get(step, ""), t, gap=15 if step == "keep" else 2)
         if step == "keep" and left < 5 and self.held is not None and self.held.role != "fan":
             self._say("换扇子", t, gap=15)
         n = math.ceil(left)
@@ -487,6 +535,8 @@ class Tracker:
         if meaning is not old:
             if not self._learn(banner, title, meaning):
                 return True                          # it was the prompt before, seen again
+        if meaning.sure or final:
+            self._place_it(banner, meaning)
         phase, left = banner.status(t)
         # not when it is over in a moment: after a revival a prompt may be seen first when its line is nearly full
         late = phase == "windup" and len(banner.points) >= 2 and min(b for _, b in banner.points[-2:]) > 0.9
@@ -688,6 +738,7 @@ class Tracker:
         self.boss_seen = t
         if b.health is not None:
             self.boss_health = b.health
+            self.course.see(b.health, t)
         if b.locked:                                 # it can be neither hurt nor exhausted now
             self.near_since, self._few, self._glow = None, 0, 0
             return
@@ -764,6 +815,7 @@ class Tracker:
             m.low_since = (m.low_since or t) if hurt else None
             if m.health < 0.9 or m.down_since is not None:
                 self.hurt_at = m.hurt_at = t
+        self._healths.append((t, sum(m.health for m in self.members) / len(self.members)))
         if all(r.me is None for r in readings):      # only the player's own name is orange
             warmest = max(self.members, key=lambda m: m.warmth)
             for m in self.members:
@@ -876,8 +928,9 @@ class Tracker:
             if phase == "windup" and left is not None and timed:
                 self._count(str(b.id), left, t, t - b.started, meaning.sure, meaning.dice > 0)
         self._bomb_calls(t)
+        self._keep_call(t)
         f = self.follow
-        if f is not None and f.due is not None and f.stage.kind in TIMED:
+        if f is not None and f.due is not None and (f.stage.kind in TIMED or f.stage.count):
             self._count(f"{f.banner.id} {f.since:.2f}", f.due - t, t, t - f.since, True, self.meanings[f.banner.id].dice > 0)
         if self.exhausted_since is not None:
             step = self._break_step(t)
@@ -902,6 +955,28 @@ class Tracker:
                 if t - self.umbrella_missing_since > 8 and not self._nagged and quiet:
                     self._say("补伞", t, gap=60)
                     self._nagged = True
+
+    def _keep_call(self, t: float) -> None:
+        """Spoken: keep the circle, once for every such hit and only when the player could cast it before that; and to heal
+        when it has landed. The clock says what to wait for, the health of the group that it is there."""
+        left, q = self._keep(t), self._fan_q()
+        state, cooldown = q.status(t) if q is not None else ("unknown", 0.0)
+        if left is not None:
+            if abs(t + left - self._kept_for) > 8:
+                self._kept = False                   # that is another one
+            self._kept_for = t + left
+            if not self._kept and left > 3 and not self._bomb_step(t) and (state == "ready" or state == "cooldown" and cooldown < min(1.5, left - 2)):
+                self._kept = True
+                self._say("先留奶圈", t, gap=6)
+        if self._kept and abs(t - self._kept_for) < 4 and self._struck_all(t):
+            self._kept, self._hit_for = False, self._kept_for
+            if state == "ready":
+                self._say("抬血", t, gap=3)
+
+    def _struck_all(self, t: float) -> bool:
+        """The group has just lost a fifth of all its health or more."""
+        recent = [h for at, h in self._healths if t - at < 1.5]
+        return len(recent) > 2 and max(recent) - recent[-1] >= 0.2
 
     def _count(self, what: str, left: float, t: float, running: float, known: bool, dice: bool) -> None:
         """Three, two, one before the moment that counts, for attacks whose time is known; not into the call that has only
@@ -1007,6 +1082,7 @@ class Tracker:
         s.healer = self._heals
         s.alert, s.side = self._alerts(t)
         s.names, s.words = self._names, self._words(t)
+        s.coming = self.course.coming(t) if fight else []
         return s
 
     def _cells(self, t: float) -> list[Cell]:
@@ -1042,7 +1118,8 @@ class Tracker:
                 elif hand.role == "fan" and key == "Q":
                     timer.second_for, timer.usual_total = SECOND_PRESS, 20.0
                     cell.second = timer.second_left(t) if state == "again" else None
-                    cell.good = state == "ready" and (hurt >= self._many or lowest < 0.35)
+                    cell.keep = (self.bombs_end - t if self._bomb_step(t) == "keep" else self._keep(t)) if state == "ready" else None
+                    cell.good = state == "ready" and (hurt >= self._many or lowest < 0.35) and cell.keep is None
                 elif hand.role == "fan" and key == "E":
                     if not held and self.dew is not None and state in ("ready", "blocked"):
                         cell.state = state = "ready" if self.dew >= 2.95 else "blocked"
@@ -1060,7 +1137,7 @@ class Tracker:
                     cells.append(Cell(name, group, state, left, timer.total, timer.picture, True, False, None, timer.ready_at, label=label))
         if t - self.hud_seen > 0.6:                  # the game shows no skills or greys them all out
             for cell in cells:
-                cell.good, cell.second = False, None
+                cell.good, cell.second, cell.keep = False, None, None
                 if cell.state in ("ready", "again"):
                     cell.state = "unknown"
         return cells

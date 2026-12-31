@@ -1,0 +1,61 @@
+{
+ "妙算": {"opening": false, "steps": [
+  {"prompt": "引金光入镜，卸势钱雨！", "name": "躲铜镜后", "kind": "move", "heal": [7.0]},
+  {"prompt": "避开扇形，再躲铜镜前后！", "name": "躲扇形", "kind": "dodge", "after": [22.0, 23.3], "heal": [13.5]},
+  {"prompt": "投币备货，转镜送货！", "name": "送货 搬炸弹", "kind": "interact", "after": [24.1, 24.8], "hard": true, "hides": true},
+  {"prompt": "金球留在场中，越滚越大！", "name": "滚金球", "kind": "interact", "after": [50.7, 54.9], "heal": [22.6]},
+  {"prompt": "穿飞天镜甩开奇鼠！", "name": "躲老鼠", "kind": "move", "after": [47.0, 47.3]},
+  {"prompt": "飞天镜被封，换路送货！", "name": "换镜送货", "kind": "interact", "after": [17.9, 26.0], "hard": true, "below": 0.67, "hides": true},
+  {"prompt": "引金光入镜，卸势钱雨！", "name": "躲铜镜后", "kind": "move", "after": [53.6, 59.0], "heal": [7.0]},
+  {"prompt": "借飞天镜躲避钱潮！", "name": "钻镜子", "kind": "dodge", "after": [21.2, 22.3], "heal": [8.6]},
+  {"prompt": "跳过扩散环，留意铜镜！", "name": "跳两次", "kind": "jump", "after": [26.4, 26.6], "heal": [9.6]},
+  {"prompt": "穿飞天镜甩开奇鼠！", "name": "躲老鼠", "kind": "move", "after": [25.7, 27.0], "heal": [7.5]},
+  {"prompt": "本体虚影，各送一货！", "name": "双送货", "kind": "interact", "after": [31.4, 39.4], "below": 0.4},
+  {"prompt": "跳过扩散环，留意铜镜！", "name": "跳两次", "kind": "jump", "after": [66.0, 87.0], "heal": [9.8]},
+  {"prompt": "金球留在场中，越滚越大！", "name": "金球或老鼠", "kind": "interact", "or": ["穿飞天镜甩开奇鼠！"], "after": [25.7, 26.5]},
+  {"prompt": "投币入宝，越大破盾越多！", "name": "出圈投元宝", "kind": "interact", "after": [55.3, 57.5], "heal": [11.2], "after_or": [27.0, 30.0], "hides": true},
+  {"prompt": "契期将至，速败妙算！", "name": "全力输出", "kind": "attack", "after": [11.2, 11.3], "heal": [23.5]}
+ ]},
+ "虚妄身": {"opening": false, "steps": [
+  {"prompt": "注意转火！", "name": "打紫球", "kind": "attack"},
+  {"prompt": "意行颠倒|注意躲避！", "name": "躲半圆黄光", "kind": "dodge", "after": [19.0, 19.1]},
+  {"prompt": "知身无我|注意卸势！", "name": "四人卸绿圈", "kind": "parry", "after": [11.5, 11.6]},
+  {"prompt": "对地发射蛛网减速被控制的游侠！", "name": "蛛网救队友", "kind": "interact", "after": [8.8, 8.8]},
+  {"prompt": "被点名游侠注意引导余火到场边！", "name": "点名去场边", "kind": "move", "after": [27.4, 31.2]},
+  {"prompt": "每段冲刺至少需要借助缠丝拦截一次！", "name": "拉网拦三次", "kind": "interact", "after": [17.5, 17.6], "heal": [17.7], "hides": true},
+  {"prompt": "意行颠倒|注意躲避！", "name": "躲半圆黄光", "kind": "dodge", "after": [50.4, 52.3]},
+  {"prompt": "被点名游侠注意引导余火到场边！", "name": "点名去场边", "kind": "move", "after": [16.2, 20.0]},
+  {"prompt": "注意转火！借助缠丝荡过火海！", "name": "荡丝躲火", "kind": "attack", "after": [13.8, 17.6], "hard": true, "below": 0.67},
+  {"prompt": "注意转火！", "name": "紫球或点名", "kind": "attack", "or": ["被点名游侠注意引导余火到场边！"], "after": [59.6, 59.7]},
+  {"prompt": "意行颠倒|注意躲避！", "name": "黄光或绿圈", "kind": "dodge", "or": ["知身无我|注意卸势！"], "after": [16.0, 17.5]},
+  {"prompt": "借助缠丝向上追击首领！", "name": "荡上二层", "kind": "parry", "after": [16.2, 20.0], "below": 0.56},
+  {"prompt": "天罗|注意躲避！", "name": "先出圈再进圈", "kind": "dodge", "after": [37.8, 37.8]},
+  {"prompt": "知身无我|注意卸势！", "name": "四人卸绿圈", "kind": "parry", "after": [20.6, 20.6]},
+  {"prompt": "借助缠丝接住被击飞的游侠！", "name": "拉丝接队友", "kind": "interact", "after": [6.8, 6.8], "heal": [11.6]},
+  {"prompt": "注意跳跃躲避！", "name": "三段跳", "kind": "jump", "after": [27.6, 27.6]},
+  {"prompt": "知身无我|注意卸势！", "name": "四人卸绿圈", "kind": "parry", "after": [22.7, 22.8]},
+  {"prompt": "对地发射蛛网减速高速移动的游侠！", "name": "蛛网救队友", "kind": "interact", "after": [6.8, 6.8], "heal": [7.0]},
+  {"prompt": "天罗|注意躲避！", "name": "先出圈再进圈", "kind": "dodge", "after": [31.2, 31.3]},
+  {"prompt": "借助缠丝荡向空中躲避地面伤害！", "name": "荡丝躲地面", "kind": "parry", "after": [24.5, 37.0]},
+  {"prompt": "注意跳跃躲避！", "name": "三段跳", "kind": "jump", "after": [37.8, 45.9]},
+  {"prompt": "注意躲避！确保前进方向不会跌落！", "name": "站粗丝", "kind": "move", "after": [18.9, 22.8]},
+  {"prompt": "意行颠倒|注意躲避！", "name": "躲半圆黄光", "kind": "dodge", "after": [25.8, 29.9]},
+  {"prompt": "天罗|注意躲避！", "name": "先出圈再进圈", "kind": "dodge", "after": [20.5, 20.5]}
+ ]},
+ "大小通天": {"opening": true, "steps": [
+  {"prompt": "即将掷出本局点数", "name": "躲中间金圈", "kind": "dodge", "heal": [6.6]},
+  {"prompt": "去首领点数对应区域卸势首领攻击", "name": "看首领骰子", "kind": "parry", "after": [17.9, 20.1]},
+  {"prompt": "去头顶点数对应区域卸势首领攻击", "name": "看头顶骰子", "kind": "parry", "after": [28.0, 28.7], "heal": [5.8]},
+  {"prompt": "击倒骰盅解救队友！", "name": "骰盅落下", "kind": "attack", "after": [18.0, 18.9]},
+  {"prompt": "卸势阻止首领修改所有骰子！", "name": "红地各站一人", "kind": "parry", "after": [18.2, 29.8]}
+ ]},
+ "慈姑": {"opening": true, "steps": [
+  {"prompt": "当心巨斧砸地攻击，及时卸去首领攻势！", "name": "卸砸地", "kind": "parry", "heal": [2.7]},
+  {"prompt": "当心巨斧连续攻击，及时卸去首领攻势！", "name": "连卸四下", "kind": "parry", "after": [22.1, 22.1], "heal": [4.6]},
+  {"prompt": "注意远离躲避伤害，即将释放童儿追！", "name": "远离首领", "kind": "move", "after": [8.0, 8.1]},
+  {"prompt": "躲避布娃娃！还童曲可吸引布娃娃！", "name": "躲娃娃", "kind": "dodge", "after": [7.4, 7.4]},
+  {"prompt": "奏响还童曲，变身孩童敲击大鼓！", "name": "让队友敲鼓", "kind": "interact", "after": [13.3, 13.3]},
+  {"prompt": "注意躲避巨斧伤害！", "name": "躲斧 两次", "kind": "dodge", "after": [3.8, 3.9], "heal": [5.1]},
+  {"prompt": "当心巨斧砸地攻击，及时卸去首领攻势！", "name": "卸砸地", "kind": "parry", "after": [23.7, 25.4], "heal": [2.7]}
+ ]}
+}

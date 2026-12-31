@@ -129,13 +129,13 @@ class Engine:
                     fresh = self.tracker.update(reading)
                     self._spoken += self.tracker.take_sounds()
                     self.look = self.tracker.looking(shot.t)
+                self._log_scene(shot.t)
             except Exception as error:  # noqa: BLE001 - one odd frame must not end the session
                 self.log(f"read error: {type(error).__name__}: {error}")
                 continue
             if not self.look:
                 self.newest.pop("field", None)
             self.newest.update(shot.regions)
-            self._log_scene(shot.t)
             if "prompt" in shot.regions:
                 self.ground = ground_of(shot.regions["prompt"])
             if shot.t - self._remembered >= 0.5:
@@ -158,7 +158,12 @@ class Engine:
         return {"dice": 2, "beads": 6}.get(self.look, 0)
 
     def _log_scene(self, t: float) -> None:
-        """What was found in the scene, once each, to check it against a recording later."""
+        """What was found in the scene and what is expected next, once each, to check it against a recording later."""
+        with self.lock:                              # the other thread reads the words, and they move the place in the script
+            ahead, since = self.tracker.course.coming(t, 1), self.tracker.course.since
+        if ahead and (since, ahead[0].name) != self._told.get("next"):
+            self._told["next"] = since, ahead[0].name
+            self.log(f"next: {ahead[0].name} in {ahead[0].left:.1f} s")
         dice, clock, read = self.tracker.dice, self.tracker.bombs_clock, self.tracker.bombs.end
         numbers = dice.numbers(t) if dice is not None else ()
         if any(numbers) and numbers != self._told.get("dice"):
@@ -266,10 +271,11 @@ class Engine:
             ok, data = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 88])
             if ok:
                 pictures[name] = data.tobytes()
-        lines = [f"{c.group} {c.key} {c.state} {c.left:.1f} good={c.good} effect={c.effect} second={c.second}" for c in scene.cells]
+        lines = [f"{c.group} {c.key} {c.state} {c.left:.1f} good={c.good} effect={c.effect} second={c.second} keep={c.keep}" for c in scene.cells]
         lines += [f"buff {c.key} {c.name} {c.left} x{c.stacks}" for c in scene.chips]
         lines += [f"alert {scene.alert}", f"side {scene.side}", f"stamina {scene.stamina} exhausted {scene.exhausted_for} dew {scene.dew} visible {scene.visible}"]
         lines += [f"party {r.number} {r.role} {r.health:.2f} marked={r.marked_for} down={r.down} me={r.me}" for r in scene.party]
+        lines += [f"next {c.name} {c.left:.1f}" for c in scene.coming]
         self.history.append((t, pictures, "\n".join(lines)))
 
     def save_moment(self, folder: Path) -> Path:

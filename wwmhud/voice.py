@@ -17,20 +17,20 @@ from typing import Callable
 import numpy as np
 
 # Lower number wins. Anything not listed is a boss call.
-_RANK = {"#beep": 0, "点你了": 4, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "放奶圈": 1, "再按一次": 1, "准备抬血": 1, "抬血": 1, "换扇子": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "补伞": 6, "#low": 7,
+_RANK = {"#beep": 0, "点你了": 4, "进圈": 1, "钻镜子": 1, "跳": 1, "收伞": 2, "丢伞": 2, "放奶圈": 1, "再按一次": 1, "准备抬血": 1, "抬血": 1, "换扇子": 2, "气竭": 2, "全体点名": 3, "快气竭了": 5, "先留奶圈": 5, "补伞": 6, "#low": 7,
          "一": 0, "二": 3, "三": 3, "#tick": 3}
 # How long a call may wait for its turn. 点你了 lets a boss call finish first: that is the one saying where to go.
 # A number of the countdown that has to wait is wrong by then.
-_PATIENCE = {"点你了": 1.8, "二": 0.15, "三": 0.15, "#tick": 0.15}
+_PATIENCE = {"点你了": 1.8, "先留奶圈": 2.5, "二": 0.15, "三": 0.15, "#tick": 0.15}
 FIXED = ["点你了", "全体点名", "队友点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
          "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打", "跳", "转火",
-         "一号地", "二号地", "三号地", "四号地", "五号地", "六号地", "原地再卸", "留奶圈", "放奶圈", "再按一次", "准备抬血", "抬血", "换扇子", "一", "二", "三"]
+         "一号地", "二号地", "三号地", "四号地", "五号地", "六号地", "原地再卸", "先留奶圈", "放奶圈", "再按一次", "准备抬血", "抬血", "换扇子", "一", "二", "三"]
 COUNT = ("一", "二", "三")
 
 # How long each tone stands alone before the words begin; its end goes on under them.
 TONES = {"notice": 0.12, "danger": 0.15, "mark": 0.20, "deadly": 0.30}
 LEVELS = {"点你了": "mark", "全体点名": "mark", **dict.fromkeys(("卸势", "躲开", "跳", "放奶圈", "再按一次", "准备抬血", "抬血"), "danger"),
-          **dict.fromkeys(("气竭", "丢伞", "收伞", "快气竭了", "留奶圈", "换扇子", "远离", "集合", "打断", "快打", "转火", "治疗"), "notice")}
+          **dict.fromkeys(("气竭", "丢伞", "收伞", "快气竭了", "先留奶圈", "换扇子", "远离", "集合", "打断", "快打", "转火", "治疗"), "notice")}
 # What a file of the player's own has to be called to be played instead; for spoken calls it is the call itself.
 OWN_NAMES = {"#deadly": "致命", "#danger": "危险", "#mark": "点名", "#notice": "提示", "#beep": "嘀", "#tick": "滴答", "#low": "残血"}
 OWN_KINDS = (".wav", ".ogg", ".mp3", ".m4a", ".wma", ".flac")

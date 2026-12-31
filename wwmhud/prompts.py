@@ -34,6 +34,7 @@ class Stage:
     after: float | None = None    # seconds from the full line to the hit; the game often shows nothing by then
     lead: float = 0.0             # say it this much before the line is full
     die: int = 0                  # which of the dice says where to go for it, counted from 1
+    count: bool = False           # say the last seconds before it, although nobody has to dodge or parry
     then: Stage | None = None     # what comes after that; its own times count from the end of this one
 
     @classmethod
@@ -62,6 +63,7 @@ class Meaning:
     beads: float = 0.0   # so long after it appears bombs go off; five rounds agreed within a fifth of a second
     sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
     doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
+    known: str = ""      # which of the known prompts it is: its words, behind the title where they alone say too little
 
 
 def _alike(a: str, b: str) -> float:
@@ -159,7 +161,7 @@ class PromptBook:
                 entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""),
                 "" if entry.get("varies") else key, Stage.of(entry.get("then")),
                 entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), entry.get("wide", 0), entry.get("look", False),
-                entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", 0.0), sure, not sure,
+                entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", 0.0), sure, not sure, key,
             )
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)

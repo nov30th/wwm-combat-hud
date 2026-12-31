@@ -14,12 +14,14 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QTransform
 
 from ..layout import LINE_HALF, LINE_Y
+from ..course import Coming
 from ..tracker import Alert, Cell, Chip, Row, Scene
 
 # panel rectangles on a 3840x2160 picture: x, y, w, h
 STRIP = (1390, 1500, 1060, 264)
 ALERT = (1220, 300, 1400, 470)     # over the game's own words, so that nothing more of the fight is hidden
 PARTY = (930, 1040, 330, 296)
+NEXT = (2580, 1040, 340, 214)      # as far to the right of the character as the party is to the left
 
 WHITE, SKY, YELLOW, DANGER = QColor("#ffffff"), QColor("#56b4e9"), QColor("#f0e442"), QColor("#ff5a30")
 AGAIN, HURRY = QColor("#7dffc4"), QColor("#ffb347")     # second stage: press it again; its last second
@@ -180,11 +182,15 @@ def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, a
     if c.picture is not None:
         s = size * pop * (1.0 if not mystic else 1.12)
         p.drawImage(QRectF(cx - s / 2, cy - s / 2, s, s), skill_image(c.picture, mystic, lit))
+    if c.keep is not None:                              # it could be cast, but the whole group needs it soon
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 135))
+        p.drawPolygon(_diamond(cx, cy, r))
     if c.second is not None:
         _second_press(p, c, cx, cy, r)
     elif lit:
         fresh = c.popped_at is not None and 0 <= now - c.popped_at < 1.5
-        frame = AGAIN if c.state == "again" else WHITE if mystic or away > 0.5 else HELD
+        frame = HURRY if c.keep is not None else AGAIN if c.state == "again" else WHITE if mystic or away > 0.5 else HELD
         p.setPen(QPen(frame, 8 if c.state == "again" or fresh else 5 if frame is HELD else 3))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPolygon(_diamond(cx, cy, r * pop))
@@ -198,6 +204,9 @@ def _cell(p: QPainter, c: Cell, cx: float, cy: float, size: float, now: float, a
         text(p, cx, cy + size * 0.20, seconds(c.left), size * 0.56, colour, outline=7)
     elif c.state == "again" and c.second is None:
         text(p, cx, cy + size * 0.12, "再按", size * 0.33, WHITE, outline=7)
+    elif c.keep is not None:
+        text(p, cx, cy + size * 0.17, "留", size * 0.48, WHITE, outline=8)
+        text(p, cx + r * 0.62, cy - r * 0.52, seconds(c.keep), size * 0.32, HURRY, outline=6)
     elif c.state == "blocked":
         p.setPen(QPen(QColor(190, 190, 190, 210), 6))
         p.drawLine(QPointF(cx - r * 0.42, cy - r * 0.42), QPointF(cx + r * 0.42, cy + r * 0.42))
@@ -455,6 +464,49 @@ def _width(s: str, size: float) -> float:
     path = QPainterPath()
     path.addText(0, 0, _font(size), s)
     return path.boundingRect().right()
+
+
+# ---- what comes next -------------------------------------------------------------------------------
+
+
+def coming(p: QPainter, s: Scene) -> None:
+    """The next attacks as bars that run out, the nearest one large. None of them has been announced by the game yet."""
+    y = 6.0
+    for i, c in enumerate(s.coming[:3]):
+        h = 66.0 if i == 0 else 50.0
+        _bar(p, c, y, h, i == 0)
+        y += h + 8
+
+
+def _bar(p: QPainter, c: Coming, y: float, h: float, first: bool) -> None:
+    x, w = (4.0, NEXT[2] - 8.0) if first else (34.0, NEXT[2] - 38.0)
+    hot, soon = c.kind in ("parry", "dodge", "jump"), c.left < 5
+    tone = DANGER if hot else YELLOW
+    p.setOpacity(1.0 if first else 0.72)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(0, 0, 0, 150))
+    p.drawRoundedRect(QRectF(x, y, w, h), 7, 7)
+    share = min(1.0, c.left / c.span) if c.span else 0.0
+    p.fillRect(QRectF(x + 6, y + h - 11, (w - 12) * share, 6), tone)
+    at, r = x + h * 0.44, h * 0.30
+    p.setBrush(tone)
+    if hot:                                             # the same two shapes as in the call
+        p.drawPolygon(_diamond(at, y + h * 0.44, r * 1.15))
+    else:
+        p.drawEllipse(QPointF(at, y + h * 0.44), r, r)
+    text(p, at, y + h * 0.44 + r * 0.42, _SHAPE.get(c.kind, "!"), r * 1.15, WHITE, outline=4)
+    number = "随时" if c.left <= 0 else str(math.ceil(c.left))
+    size = h * (0.50 if c.left <= 0 else 0.62)
+    used = text(p, x + w - 10, y + h * 0.66, number, size, YELLOW if soon else WHITE, "r", 6)
+    room = w - h * 0.86 - used - 24
+    name = _fit(c.name, room - (34 if c.heal else 0), int(h * 0.50), 20)
+    end = x + h * 0.86 + text(p, x + h * 0.86, y + h * 0.62, c.name, name, WHITE, "l", 5)
+    if c.heal:                                          # the group will need a heal
+        cx, cy, arm = end + 20, y + h * 0.45, 11.0
+        for edge, colour in ((3.0, QColor(0, 0, 0, 220)), (0.0, AGAIN)):
+            p.fillRect(QRectF(cx - arm - edge, cy - 4 - edge, 2 * (arm + edge), 8 + 2 * edge), colour)
+            p.fillRect(QRectF(cx - 4 - edge, cy - arm - edge, 8 + 2 * edge, 2 * (arm + edge)), colour)
+    p.setOpacity(1.0)
 
 
 # ---- party -----------------------------------------------------------------------------------------

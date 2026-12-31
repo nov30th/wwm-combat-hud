@@ -1,4 +1,4 @@
-"""Three small click-through windows that float over the game."""
+"""Four small click-through windows that float over the game."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ PANELS: dict[str, tuple[tuple[int, int, int, int], Callable[[QPainter, Scene], N
     "strip": (paint.STRIP, paint.strip, "技能和 buff"),
     "alert": (paint.ALERT, paint.alert, "Boss 提示"),
     "party": (paint.PARTY, paint.party, "队伍"),
+    "next": (paint.NEXT, paint.coming, "下一招"),
 }
 
 
@@ -109,6 +110,7 @@ class Panel(QWidget):
             "strip": not (scene.cells or scene.chips),
             "alert": scene.alert is None and not scene.side,
             "party": not scene.party,
+            "next": not scene.coming,
         }[self.name]
         self.scene = scene
         if not (empty and self._empty):       # nothing before, nothing now: skip the repaint

@@ -345,6 +345,45 @@ def test_a_party_list_switched_off_in_an_older_version_stays_off(tmp_path):
     assert Settings(tmp_path / "none.json").values["party"] == "auto"
 
 
+def test_the_next_attacks_have_a_panel_of_their_own(program):
+    from PySide6.QtGui import QImage
+
+    from wwmhud.course import Coming
+    from wwmhud.tracker import Scene
+
+    program.capture.area, program.capture.mode = (0, 0, 3840, 2160), "window"
+    panel = program.panels["next"]
+
+    def drawn(*attacks):
+        panel.place(program.capture.area, 1.0)
+        panel.show_scene(Scene(100.0, True, coming=[Coming(*a) for a in attacks]))
+        image = panel.grab().toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)[..., 3].copy()
+
+    bars = drawn(("躲扇形", "dodge", 12.4, 22, True), ("送货 搬炸弹", "interact", 37, 24, True), ("名字特别特别特别长的机制", "move", 0, 50, True), ("第四招", "move", 60, 20, False))
+    assert [bool(bars[y, 60:300].min() > 80) for y in (38, 77, 104, 134, 160)] == [True, False, True, False, True]      # three bars with gaps between them
+    assert not bars[:, :3].any() and not bars[:, -3:].any() and not bars[-10:].any()                                   # nothing is cut off
+    assert not drawn().any()
+    program._set_panel("next", False)
+    program.tick()
+    assert not panel.isVisible()
+
+
+def test_the_log_looks_at_the_order_of_attacks_only_while_nobody_moves_it():
+    """The words are read on another thread, and they say where the fight is."""
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from wwmhud.app import Engine
+
+    engine, locked = Engine.__new__(Engine), []
+    engine.lock, engine._told, engine.log = Lock(), {}, lambda line: None
+    course = SimpleNamespace(since=1.0, coming=lambda t, count=3: locked.append(engine.lock.locked()) or [])
+    engine.tracker = SimpleNamespace(course=course, dice=None, bombs_clock=None, bombs=SimpleNamespace(end=None))
+    engine._log_scene(5.0)
+    assert locked == [True]
+
+
 def test_a_saved_moment_reaches_back_before_the_click(program, tmp_path):
     from wwmhud.capture import Shot
 

@@ -33,6 +33,7 @@ class Stage:
     tip: str = ""
     after: float | None = None    # seconds from the full line to the hit; the game often shows nothing by then
     lead: float = 0.0             # say it this much before the line is full
+    die: int = 0                  # which of the dice says where to go for it, counted from 1
     then: Stage | None = None     # what comes after that; its own times count from the end of this one
 
     @classmethod
@@ -53,6 +54,12 @@ class Meaning:
     comes: float | None = None   # the game shows it for a moment only; what it announces comes so long after it appears
     count: bool = True   # False: how long the line takes says nothing about what to do
     beep: bool = False   # worth a beep although there is nothing to deflect, dodge or jump
+    wide: int = 0        # letters of a title that is longer than the panel
+    look: bool = False   # what it asks for stands high in the scene, often right behind these words
+    dice: int = 0        # so many dice say which ground to go to
+    own: bool = False    # they are over the player's head, not over the boss
+    throw: float = 0.0   # they are always thrown again so long after the prompt appears
+    beads: bool = False  # bombs with a countdown fall while it runs
     sure: bool = False   # a known prompt, and which one is beyond doubt: nothing more to read
     doubt: bool = False  # looks like a known prompt with something over it, or its title is still missing
 
@@ -87,6 +94,20 @@ class PromptBook:
                 while e := e.get("then"):
                     out.append(e.get("say", ""))
         return [p for p in dict.fromkeys(out) if p]
+
+    def levels(self) -> dict[str, str]:
+        """How bad it is not to follow a call, for the tone before it. Where prompts share their words the worst one counts."""
+        order, out = ("notice", "danger", "deadly"), {}
+        for entry in self.known.values():
+            for e in (entry, *entry.get("titles", {}).values(), {**entry, **entry.get("healer", {})}):
+                first = True
+                while e:
+                    said = e.get("say", e["call"] if first else "")
+                    level = "deadly" if re.search("团灭|即死|全灭", e.get("tip", "")) else "danger" if e["kind"] in ("parry", "dodge", "jump") else "notice"
+                    if said:
+                        out[said] = max(out.get(said, "notice"), level, key=order.index)
+                    e, first = e.get("then"), False
+        return out
 
     @staticmethod
     def _key(line: str, title: str = "") -> str:
@@ -137,7 +158,8 @@ class PromptBook:
             return Meaning(
                 entry["kind"], entry["call"], entry.get("say", entry["call"]), match, entry.get("tip", ""),
                 "" if entry.get("varies") else key, Stage.of(entry.get("then")),
-                entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), sure, not sure,
+                entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), entry.get("wide", 0), entry.get("look", False),
+                entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", False), sure, not sure,
             )
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)

@@ -80,3 +80,16 @@ def test_other_windows_are_not_read_through_the_monitor(world):
     seen.clear()
     world.run(10, 200)
     assert seen == []
+
+
+def test_the_scene_is_only_cut_out_when_it_is_wanted(world):
+    seen, every = [], [0]
+    world.capture.on_shot = seen.append
+    world.capture.field_every = lambda: every[0]
+    world.run(10, 200)
+    assert seen and not any("field" in s.regions for s in seen)
+    seen.clear()
+    every[0] = 2
+    world.run(10, 200)
+    cut = [s.regions["field"] for s in seen if "field" in s.regions]
+    assert len(cut) == pytest.approx(len(seen) / 2, abs=1) and cut[0].shape == (540, 1440, 3)

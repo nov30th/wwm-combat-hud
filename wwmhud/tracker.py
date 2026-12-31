@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,16 +15,17 @@ from .keys import Keys
 from .prompts import Meaning, PromptBook, Stage
 from .ranking import places
 from .reader import HudReading
-from .timers import Banner, BannerTracker, BuffTimer, SkillTimer
+from .timers import Banner, BannerTracker, BuffTimer, DiceTimer, SceneTimer, SkillTimer
 from .vision.buffs import shape_of
 from .vision.slots import MYSTIC_SLOTS, SkillsReading, drawing_of, emblem_of, emblems_near
+from .voice import COUNT
 
 LOW, HURT = 0.30, 0.55
 
-# 坐看云起: pressing again heals the whole group (白云无尽). The game allows it for 3 s, whether or not the dew
-# was full at once; measured at 60 fps, the border round the icon is empty 3.25 s after the cooldown starts.
+# 坐看云起: pressing again heals the whole group (白云无尽). It takes three drops of dew, those that come after the cast
+# included (32 casts). The game allows it for 3 s, whether or not they were there at once; measured at 60 fps, the border round the icon is empty 3.25 s after the cooldown starts.
 # Counting to 3.1 leaves the last moment for the finger and the network.
-SECOND_PRESS = 3.1
+SECOND_PRESS, DEW = 3.1, 3
 
 # How alike two buff icons have to be. Measured on 69 frames in three sizes: the right icon never scored below 0.90,
 # a boss's own look-alike never above 0.85.
@@ -31,11 +33,21 @@ SAME_ICON = 0.88
 SAME_WEAPON = 0.92      # see emblem_of
 AWAY = 3.0              # seconds; a swap of weapons takes a third of one
 NEW_ROLE = 3.0          # seconds a badge has to say something else: nobody changes his role in a fight
+READING = 0.6           # seconds in which the words of a new prompt are read; most take a tenth of one
 
 TIMED = ("parry", "dodge", "jump")      # the moment matters: a beep one second before
 
 # A break lasts 10 s, and 0.2 s more for every hit of the thrown umbrella, ten at most. Five breaks at 60 fps: 12.0 s.
 BREAK, PER_HIT, HITS = 10.0, 0.2, 10
+
+GROUND = [f"{n}号地" for n in "一二三四五六"]
+# What is written on them in letters as large as a player. The dice lying about carry marks with pips as well, and those are
+# no numbers of a ground: whoever has never been there runs to the wrong place.
+WRITTEN = "壹贰叁肆伍陆"
+
+# The bombs of 妙算 leave everybody with a fifth of his health. The circle has to stand when they go off, and the second
+# press that belongs to it has to come after that, so it may not be cast earlier than this many seconds before.
+CIRCLE = 2.2
 
 
 @dataclass
@@ -74,6 +86,16 @@ class Alert:
     left: float | None = None
     span: float | None = None
     since: float = 0.0
+    look: bool = False                  # the player has to look over the boss's head for it, so nothing may stand there
+
+
+@dataclass
+class Words:
+    """The game's own prompt, while it is on the screen."""
+
+    spare: bool                         # the call says the same and better, so it may stand in their place
+    title: int = 0                      # letters of the title, when it is longer than the panel
+    line: int = 0                       # letters of the instruction
 
 
 @dataclass
@@ -83,7 +105,6 @@ class Follow:
     stage: Stage
     banner: Banner
     since: float                        # the line was full
-    beeped: bool = False
 
     @property
     def due(self) -> float | None:
@@ -120,6 +141,8 @@ class Scene:
     exhausted_for: float | None = None
     held_since: float = -1e9            # last weapon swap
     low: bool = False                   # the game's prompts stand lower than usual, so ours do as well
+    words: Words | None = None
+    ground: np.ndarray | None = None    # a tiny picture of what is behind those words
 
     def rows(self, whose: str) -> list[Row]:
         """The part of the list the player wants to see: "all", "me", "off" or else "auto", which is all of it for healers."""
@@ -219,8 +242,12 @@ class Tracker:
         self._had_in_hand = self._break_done = False
         self.sounds: deque[tuple[float, str]] = deque()
         self._said: dict[str, float] = {}
-        self._beeped: set[int] = set()
+        self._counted: dict[str, int] = {}                  # the last number of each countdown
         self.unknown_icons: list[tuple[str, np.ndarray]] = []
+        self.dice, self._dice_of, self._dice_told = None, 0, 0      # the numbers for one prompt, which one, and what was said
+        self.bombs, self._bombs_of = SceneTimer(), 0
+        self._bomb_said, self._healed_for, self._dry, self._lit_at, self._dew_then = "", None, False, -1e9, 0.0
+        self._marks, self._kept_free = 0, set()             # prompts with one of the game's markers behind their words
         self._load_memory()
 
     # ---- small memory between sessions: buff lengths and prompt wind-ups -------------------------
@@ -285,9 +312,130 @@ class Tracker:
             on = self.banners.current
             if r.prompt is not None and on is not None and on.id in self.meanings and self.meanings[on.id].sure:
                 self.prompt_seen = r.t
+            if r.prompt is not None and on is not None:
+                self._marks = min(self._marks + 1, 8) if r.marked else max(self._marks - 1, 0)
+                if self._marks >= 5:                 # for the rest of this prompt: the call moves once and not back
+                    self._kept_free.add(on.id)
+        self._in_the_scene(r)
         self._second_stage(r.t)
         self._voice(r.t)
         return fresh
+
+    # ---- things in the scene itself --------------------------------------------------------------
+
+    def looking(self, t: float) -> str:
+        """What has to be found in the scene now. Nothing most of the time, and then it costs nothing."""
+        b = self.banners.current
+        meaning = self.meanings.get(b.id) if b is not None else None
+        if meaning is None or not meaning.sure:
+            return ""
+        if meaning.dice and (b.hit_at is None or t < b.hit_at):
+            return "dice"
+        return "beads" if meaning.beads and self._healer and self._alive() else ""
+
+    def _in_the_scene(self, r: HudReading) -> None:
+        b = self.banners.current
+        meaning = self.meanings.get(b.id) if b is not None else None
+        if meaning is None:
+            return
+        if meaning.dice and self._dice_of != b.id:
+            self.dice, self._dice_of, self._dice_told = DiceTimer(meaning.dice, meaning.own, b.started + meaning.throw), b.id, 0
+        if meaning.dice and b.hit_at is not None and r.t >= b.hit_at:
+            self.dice.land(b.hit_at)
+        elif r.dice is not None and meaning.dice:
+            self.dice.update(r.dice, r.t)
+            first = self.dice.numbers(r.t)[0]
+            if first not in (0, self._dice_told) and (b.hit_at is None or b.hit_at - r.t > 0.6):
+                self._dice_told = first
+                self._say(GROUND[first - 1], r.t, gap=0.0)
+        if r.beads is not None and meaning.beads:
+            if self._bombs_of != b.id:
+                self.bombs.clear()
+                self._bombs_of = b.id
+            self.bombs.update(r.beads, r.t)
+
+    def _numbers(self, b: Banner, t: float) -> tuple[int, ...]:
+        """What the dice for this prompt say, 0 for a number that is not certain; empty when none is."""
+        dice = self.dice.numbers(t) if self.dice is not None and self._dice_of == b.id else ()
+        return dice if any(dice) else ()
+
+    def _where(self, b: Banner, die: int, t: float) -> tuple[str, str]:
+        """Which ground to go to for one hit, written and spoken; empty as long as its number is not certain."""
+        dice = self._numbers(b, t)
+        if not 0 < die <= len(dice) or not dice[die - 1]:
+            return "", ""
+        if die > 1 and dice[die - 1] == dice[die - 2]:
+            return f"留在{self._name(dice[die - 1])}再卸", "原地再卸"
+        return f"去{self._name(dice[die - 1])}卸", GROUND[dice[die - 1] - 1]
+
+    @staticmethod
+    def _name(ground: int) -> str:
+        return f" {ground} 号地「{WRITTEN[ground - 1]}」"
+
+    def _next_hits(self, b: Banner, die: int, t: float) -> str:
+        """Where the hits after this one land. It goes into the small line: the large one only says what to do now."""
+        dice = self._numbers(b, t)
+        rest = dice[die:] if die else ()
+        if not any(rest):
+            return ""
+        if len(rest) == 1:
+            return ("最后一下还在" if rest[0] == dice[die - 1] else "最后一下去") + self._name(rest[0])
+        if rest[0] == rest[1]:
+            return "后两下都在" + self._name(rest[0])
+        return "后两下依次去 " + " → ".join(f"{n}「{WRITTEN[n - 1]}」" if n else "?" for n in rest)
+
+    def _tell(self, stage: Stage, b: Banner, t: float) -> None:
+        ground = self._where(b, stage.die, t)[1]
+        self._say(ground or stage.say, t, gap=2 if ground else 3)       # three hits come 2.5 s apart, maybe all on one ground
+
+    def _fan_q(self) -> SkillTimer | None:
+        return next((h.skills["Q"] for h in self.hands if h.role == "fan"), None)
+
+    def _bomb_step(self, t: float) -> str:
+        """What a healer should do about the bombs: keep the circle, cast it, hold the second press back, press again."""
+        end = self.bombs.end
+        if end is None or not self._healer or not self._alive() or not -3.0 < end - t < 14:
+            return ""
+        q = self._fan_q()
+        second = q.second_left(t) if q is not None else None
+        standing = second is not None and second > 0             # cast less than three seconds ago
+        if not standing:
+            self._dew_then = self.dew or 0.0
+        if standing and q.status(t)[0] == "again" and q.follow_seen - q.follow_since >= 0.05:
+            self._lit_at = t
+            if end > t:
+                return "wait"
+            self._healed_for = end                   # it could be pressed after they went off, and that is all there is to do
+            return "again"
+        if standing and SECOND_PRESS - second < 0.6:             # it takes up to half a second to light up
+            return "wait" if self._dew_then > 1.5 else "single"
+        if end <= t:
+            return "late" if end - t > -1.5 and (self._healed_for is None or abs(self._healed_for - end) > 2) else ""
+        if standing:
+            return "single"
+        state, cooldown = q.status(t) if q is not None else ("unknown", 0.0)
+        if state == "cooldown" and cooldown > min(end - t - 0.2, 0.3):
+            return "none" if cooldown > end - t - 0.2 else "soon" if end - t <= CIRCLE else "keep"
+        return "cast" if end - t <= CIRCLE else "keep"
+
+    def _bomb_alert(self, step: str, t: float) -> Alert:
+        end = self.bombs.end
+        left, since = max(0.0, end - t), end - CIRCLE
+        self._dry = self.dew is not None and self.dew < (DEW - 0.05 if self._dry else DEW - 0.5)      # it comes in small steps
+        if step == "again":
+            return Alert("再按扇Q", "趁二段还在，把全队抬满", "heal", "now", self._fan_q().second_left(t), SECOND_PRESS, end)
+        if step == "late":
+            return Alert("马上抬血", "", "heal", "now", None, None, end)
+        if step in ("wait", "single"):
+            why = "第二下已经用掉了" if t - self._lit_at < SECOND_PRESS else "露水不够 3 滴，按不出第二下"
+            call, hint = ("等炸完 再按", "第二下留到炸完，现在先别按") if step == "wait" else ("等炸完 抬血", why + "，准备别的奶")
+            return Alert(call, hint, "heal", "windup", left, 13.0, since)
+        if step in ("cast", "soon"):
+            return Alert("放奶圈 扇Q" if step == "cast" else "扇Q 一好就放", "炸完马上再按一次", "heal", "windup", left, 13.0, since)
+        hint = "扇Q 来不及转好，准备别的奶" if step == "none" else "攒够 3 滴露水，不然扇Q 按不出第二下" if self._dry else "留着扇Q 和 3 滴露水；炸前两秒放，炸完再按"
+        if step == "keep" and left < 6 and self.held is not None and self.held.role != "fan":
+            hint = "先按 TAB 换到扇子"
+        return Alert("算珠 留着奶圈" if step == "keep" else "算珠要炸", hint, "heal", "windup", left, 13.0, end - 13.0)
 
     def set_text(self, banner: Banner, title: str, text: str, score: float, t: float, final: bool = True) -> bool:
         """Takes what was read. While it is not `final`, doubtful words are shown but not spoken: they may still be
@@ -345,8 +493,8 @@ class Tracker:
             full = b.hit_at if b.burning_since is not None else None
             if full is None and b.full_at is not None and b.speed_known and b.last_seen > b.hit_at - 0.7:
                 full = b.hit_at                      # it may leave the screen in the very moment it is full
-            if stage.say and full is not None and t >= full - stage.lead and t - full < 1.0:
-                self._say(stage.say, t, gap=3)
+            if full is not None and t >= full - stage.lead and t - full < 1.0:
+                self._tell(stage, b, t)
             if full is not None and t >= full:
                 self.follow, self._staged = Follow(stage, b, full), None
                 self._landed[b.id] = stage
@@ -356,8 +504,7 @@ class Tracker:
         if f is not None and f.due is not None and f.stage.then is not None and t >= f.due:
             f = self.follow = Follow(f.stage.then, f.banner, f.due)
             self._landed[f.banner.id] = f.stage
-            if f.stage.say:
-                self._say(f.stage.say, t, gap=3)
+            self._tell(f.stage, f.banner, t)
         if f is not None:
             over = t > f.due + 0.3 if f.due is not None else f.banner is not self.banners.current
             if over or self._broken_off(f, t) or not self._fighting(t):
@@ -651,7 +798,7 @@ class Tracker:
     # ---- sound -----------------------------------------------------------------------------------
 
     def _say(self, what: str, t: float, gap: float) -> None:
-        if t - self._said.get(what, -1e9) >= gap:
+        if what and t - self._said.get(what, -1e9) >= gap:
             self._said[what] = t
             self.sounds.append((t, what))
 
@@ -681,19 +828,21 @@ class Tracker:
             self._told_low = True                    # only when it gets bad, not while it stays bad
             self._say("#low", t, gap=12)
         b = self.banners.current
-        if b is not None and b.id not in self._beeped:
+        if b is not None:
             phase, left = b.status(t)
             meaning = self.meanings.get(b.id)
             then = meaning.then if meaning is not None else None
             # the full line is the moment that counts, or the one from which on the ground kills
             timed = meaning is not None and (meaning.kind in TIMED or meaning.beep or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
-            if phase == "windup" and left is not None and left <= 1.0 and timed:
-                self._beeped.add(b.id)
-                self._say("#beep", t, gap=0.3)
+            if phase == "windup" and left is not None and timed:
+                self._count(str(b.id), left, t, t - b.started, meaning.sure, meaning.dice > 0)
+        step = self._bomb_step(t)
+        if step != self._bomb_said:
+            self._bomb_said = step
+            self._say({"keep": "留奶圈", "cast": "放奶圈", "again": "再按一次", "late": "抬血"}.get(step, ""), t, gap=10 if step == "keep" else 2)
         f = self.follow
-        if f is not None and f.due is not None and not f.beeped and f.due - t <= 1.0 and f.stage.kind in TIMED:
-            f.beeped = True
-            self._say("#beep", t, gap=0.3)
+        if f is not None and f.due is not None and f.stage.kind in TIMED:
+            self._count(f"{f.banner.id} {f.since:.2f}", f.due - t, t, t - f.since, True, self.meanings[f.banner.id].dice > 0)
         if self.exhausted_since is not None:
             step = self._break_step(t)
             if step != self._step:
@@ -717,6 +866,18 @@ class Tracker:
                 if t - self.umbrella_missing_since > 8 and not self._nagged and quiet:
                     self._say("补伞", t, gap=60)
                     self._nagged = True
+
+    def _count(self, what: str, left: float, t: float, running: float, known: bool, dice: bool) -> None:
+        """Three, two, one before the moment that counts, for attacks whose time is known; not into the call that has only
+        just begun. Where grounds are called by their number it ticks instead. For all others a beep in the last second."""
+        n = math.ceil(max(left, 0.01))
+        if n > 3 or n >= self._counted.get(what, 4):
+            return
+        self._counted[what] = n
+        if n == 1:
+            self._say(COUNT[0] if known and not dice else "#beep", t, gap=0.3)
+        elif known and running > 1.4 and left > n - 0.5:
+            self._say("#tick" if dice else COUNT[n - 1], t, gap=0.3)
 
     def _reacting(self, t: float) -> bool:
         """Something has to be deflected, dodged or jumped within moments."""
@@ -809,7 +970,7 @@ class Tracker:
                 s.own = r
         s.healer = self._heals
         s.alert, s.side = self._alerts(t)
-        s.names = self._names
+        s.names, s.words = self._names, self._words(t)
         return s
 
     def _cells(self, t: float) -> list[Cell]:
@@ -887,12 +1048,31 @@ class Tracker:
         chips.sort(key=lambda c: (not c.important, c.left is None, c.left or 0))
         return chips
 
+    def _undecided(self, b: Banner, t: float) -> bool:
+        """Its words are not read yet, or not for certain. Until they are, the game's own are the best there is."""
+        meaning = self.meanings.get(b.id)
+        return (meaning is None or meaning.doubt) and t - b.started < READING
+
+    def _looks_up(self, b: Banner) -> bool:
+        """Something the player needs is behind its words, or may be."""
+        return b.id in self._kept_free or b.id in self.meanings and self.meanings[b.id].look
+
+    def _words(self, t: float) -> Words | None:
+        b = self.banners.current
+        if b is None:
+            return None
+        meaning = self.meanings.get(b.id)
+        if meaning is not None and meaning.sure:
+            return Words(not self._looks_up(b), meaning.wide, len(meaning.text))
+        return Words(self._undecided(b, t))          # what is running already does not step aside for a moment only
+
     def _alerts(self, t: float) -> tuple[Alert | None, list[str]]:
         main: Alert | None = None
         side: list[str] = []
+        later = ""
         b = self.banners.current
         p = self.banners.gone
-        if b is not None and b.id not in self.meanings and p is not None and p.id in self.meanings and t - b.started < 0.6:
+        if b is not None and b.id not in self.meanings and p is not None and p.id in self.meanings and t - b.started < READING:
             # text still being read: most likely the same prompt, half covered or lost in a flash
             midway = b.burning_since is not None or (b.points and b.points[0][1] > 0.5)
             if b.started - p.last_seen < (1.5 if midway else 0.3) and (midway or not p.full_at or p.full_at > t):
@@ -900,22 +1080,24 @@ class Tracker:
             elif b.started - p.last_seen < 0.5:
                 b = None                             # the last one fading out, or a new one whose words come in a moment
         f = self.follow
-        if b is not None and b.id not in self.meanings and f is not None and f.due is not None and b is not f.banner and t - b.started < 0.6:
+        if b is not None and self._undecided(b, t) and f is not None and f.due is not None and b is not f.banner:
             b = None                                 # what is running keeps its place until the new words are read
-        if b is not None and b.last_seen - b.started >= 0.05 and self._believable(b, t) and not self._struck(b, t):
+        if b is not None and b.last_seen - b.started >= 0.05 and self._believable(b, t) and not self._struck(b, t) and not self._undecided(b, t):
             meaning = self.meanings.get(b.id)
             phase, left = b.status(t)
             span = (b.hit_at - b.started) if b.full_at else None
-            # shown before the words are read: every red prompt asks for a deflect
+            # when the words cannot be read: every red prompt asks for a deflect
             red = b.colour == "red"
             now = self._landed.get(b.id, meaning)
             if meaning is not None and not meaning.count:
                 left = span = None
+            die = getattr(now, "die", 0) if b.id in self._landed else 1       # the first of the dice belongs to the line itself
+            later = self._next_hits(b, die, t)
             main = Alert(
-                now.call if now else "卸势" if red else "看提示",
+                self._where(b, die, t)[0] or now.call if now else "卸势" if red else "看提示",
                 (now.tip or meaning.text) if now else "",
                 now.kind if now else "parry" if red else "info",
-                phase, left, span, b.started,
+                phase, left, span, b.started, self._looks_up(b),
             )
         if f is not None:
             left = max(0.0, f.due - t) if f.due is not None else None
@@ -927,9 +1109,12 @@ class Tracker:
                     left = main.left                 # as long as the line takes to run back; "go now" has no time left
                 if (urgent or aside) and main is not None and b is not f.banner:
                     side.append(main.call if main.left is None else f"{main.call}  {main.left:.0f}")
-                main = Alert(f.stage.call, f.stage.tip, f.stage.kind, "windup" if f.due is not None else "strike", left, f.stage.after, f.since)
+                later = self._next_hits(f.banner, f.stage.die, t)
+                main = Alert(self._where(f.banner, f.stage.die, t)[0] or f.stage.call, f.stage.tip, f.stage.kind, "windup" if f.due is not None else "strike", left, f.stage.after, f.since, self._looks_up(f.banner))
             elif left:
-                side.append(f"{f.stage.call}  {left:.0f}")
+                side.append(f"{self._where(f.banner, f.stage.die, t)[0] or f.stage.call}  {left:.0f}")
+        if later:
+            side.insert(0, later)
         rest = self.banners.leftover(t)
         if rest is not None and rest.full_at is not None:
             m = self.meanings.get(rest.id)
@@ -969,6 +1154,13 @@ class Tracker:
                 main = Alert("快气竭", hint, "soon", "soon", None, None, self.near_since)
             else:
                 side.append(f"快气竭：{hint}")
+        step = self._bomb_step(t)
+        if step and (main is None or main.kind not in TIMED):
+            if main is not None:
+                side.append(main.call if main.left is None else f"{main.call}  {main.left:.0f}")
+            main = self._bomb_alert(step, t)
+        elif step and self.bombs.end > t:
+            side.append(f"算珠  {self.bombs.end - t:.0f}")
         return main, side
 
 

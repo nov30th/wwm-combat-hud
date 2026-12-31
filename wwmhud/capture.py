@@ -16,7 +16,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from .layout import REF_H, REGIONS
+from .layout import REGIONS
 
 GAME_EXES = ("yysls.exe", "wwm.exe")
 INTERVAL_MS = 33
@@ -153,9 +153,9 @@ def cut_regions(frame: np.ndarray, area: Rect, wanted: set[str] | None = None) -
         if x < 0 or y < 0 or x + rw > frame.shape[1] or y + rh > frame.shape[0]:
             continue
         part = frame[y : y + rh, x : x + rw, :3]
-        if (rw, rh) != (region.w, region.h):
-            grow = height < REF_H
-            part = cv2.resize(part, (region.w, region.h), interpolation=cv2.INTER_CUBIC if grow else cv2.INTER_AREA)
+        size = region.w // region.shrink, region.h // region.shrink
+        if (rw, rh) != size:
+            part = cv2.resize(part, size, interpolation=cv2.INTER_CUBIC if rw < size[0] else cv2.INTER_AREA)
         out[name] = np.array(part, order="C", copy=True)
     return out
 
@@ -171,8 +171,9 @@ class Capture:
 
     A window that worked before is never given up: loading screens are black or freeze for many seconds."""
 
-    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print):
+    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print, field_every: Callable[[], int] = lambda: 0):
         self.on_shot = on_shot
+        self.field_every = field_every       # in how many shots the scene itself is wanted once; 0 most of the time
         self.whole_screen = whole_screen
         self.log = log
         self.area: Rect | None = None        # the game picture on the screen
@@ -334,6 +335,9 @@ class Capture:
         wanted = {"skills", "prompt"} | ({"buffs", "party"} if self._count % 2 else {"boss"})
         if self._count % 80 == 1:                    # the ranking changes slowly
             wanted.add("meter")
+        every = self.field_every()
+        if every and self._count % every == 0:
+            wanted.add("field")
         shot = Shot(now, cut_regions(buffer, area, wanted))
         if any(int(r[::16, ::16].max()) > 24 for r in shot.regions.values()):
             self._last_bright = now

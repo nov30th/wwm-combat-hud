@@ -8,15 +8,17 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QTransform
 
+from ..layout import LINE_HALF, LINE_Y
 from ..tracker import Alert, Cell, Chip, Row, Scene
 
 # panel rectangles on a 3840x2160 picture: x, y, w, h
 STRIP = (1390, 1500, 1060, 264)
-ALERT = (1480, 596, 880, 262)      # right under the game's own words; what stands over the player's head stays free
+ALERT = (1220, 300, 1400, 470)     # over the game's own words, so that nothing more of the fight is hidden
 PARTY = (930, 1040, 330, 296)
 
 WHITE, SKY, YELLOW, DANGER = QColor("#ffffff"), QColor("#56b4e9"), QColor("#f0e442"), QColor("#ff5a30")
@@ -292,64 +294,151 @@ def strip(p: QPainter, s: Scene) -> None:
 _SHAPE = {"parry": "卸", "dodge": "躲", "jump": "跳", "move": "走", "heal": "奶", "attack": "打", "interact": "!", "info": "!", "break": "竭", "soon": "!"}
 
 
-def alert(p: QPainter, s: Scene) -> None:
-    a: Alert | None = s.alert
-    y_side = 40.0
+CALL = 880                             # width of a call; it stands in the middle of its panel
+WORDS_END = 276                        # just under the game's words
+SOLID = 270                            # down to here the glass hides them completely
+CELL = 20                              # size of the squares in the tiny picture of the ground
+
+
+def ground_of(prompt: np.ndarray) -> np.ndarray:
+    """All that is needed of the picture behind the game's words: one colour for every square of it."""
+    return cv2.resize(prompt, (prompt.shape[1] // CELL, prompt.shape[0] // CELL), interpolation=cv2.INTER_AREA)
+
+
+def _ease(x: np.ndarray) -> np.ndarray:
+    x = np.clip(x, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+@lru_cache(maxsize=64)
+def _veil(cols: int, rows: int, half: float, title: float, height: float) -> np.ndarray:
+    """How dense the glass is, one value for 4x4 pixels: it fades out all round, and reaches further beside a long title."""
+    x = np.abs((np.arange(cols * 5) + 0.5) * 4 - cols * CELL / 2)
+    y = (np.arange(rows * 5) + 0.5) * 4
+    down = _ease(y / 10) * (1 - _ease((y - height) / 14))
+    veil = np.outer(down, 1 - _ease((x - half) / 70))
+    if title > half:
+        veil = np.maximum(veil, np.outer(down * (1 - _ease((y - 100) / 24)), 1 - _ease((x - title) / 70)))
+    return veil
+
+
+def _glass(ground: np.ndarray | None, top: float, width: float, half: float, height: float, title: float = 0, dense: float = 1.0) -> QImage:
+    """What is behind the call, blurred and dimmed like frosted glass: the colours of the scene stay, letters are gone. A
+    plain dark plate would have to be nearly black to hide them, and would stand out. `top` is counted from the top of
+    the panel, or from as much higher as the game's words stand lower."""
+    cols, rows = round(width / CELL), math.ceil((height + 14) / CELL)
+    if ground is None:
+        colours = np.full((rows, cols, 3), 16, np.float32)
+    else:
+        soft = cv2.GaussianBlur(ground.astype(np.float32), (0, 0), 2.2)
+        light = soft.max(axis=2, keepdims=True)
+        soft *= 74 * (1 - np.exp(-light / 130)) / np.maximum(light, 1)          # never so bright that white letters suffer
+        h, w = soft.shape[:2]
+        first = 1 + round(top / CELL)                                           # that picture starts one square higher
+        colours = soft[np.clip(np.arange(first, first + rows), 0, h - 1)][:, np.clip(np.arange(cols) - (cols - w) // 2, 0, w - 1)]
+    colours = np.clip(cv2.resize(colours, (cols * 5, rows * 5), interpolation=cv2.INTER_CUBIC), 0, 255)
+    return _image(np.dstack([colours, _veil(cols, rows, half, title, height) * dense * 255]).astype(np.uint8))
+
+
+def call_box(width: float, grow: float) -> QRectF:
+    """Where a call stands in its panel."""
+    return QRectF(width / 2 - CALL / 2 * grow, 20 * grow, CALL * grow, 258 * grow)
+
+
+def alert(p: QPainter, s: Scene, width: float = ALERT[2], grow: float = 1.0, over: bool = True) -> None:
+    """The call takes the place of the game's own prompt and hides it: it says the same in fewer words, and the view below
+    stays free. Two things have to stay in sight: a prompt nobody knows, and what is over the boss's head when the
+    prompt asks for just that. Then the call is a narrow strip right under it. `over` is False where the panel is not on
+    top of those words at all. `grow` is the size the player has chosen for the call."""
+    a, words = s.alert, s.words if over else None
+    if a is None and not s.side:
+        return                                          # the last picture is wiped, and that is all
+    aside = words is not None and (a is None or not words.spare) or over and a is not None and a.look
+    hide = words is not None and not aside
+    slim = a is not None and (aside or not a.text)      # nothing to explain, or it is written right above
+    top, bottom = (236, 236) if a is None else (38, 168) if slim else (20, 236)
+    shift = WORDS_END - top * grow if aside else 0.0
+    small = _small(s) if s.side else None
+    end = shift + (bottom + (42 if small else 0)) * grow
+    if over:
+        first = 0.0 if hide else shift + (top - 8) * grow
+        half = (CALL if a is not None else small[2] + 60) / 2 * grow
+        if hide:                                        # letters of the instruction are 48 apart, those of the title 88
+            half, end = max(LINE_HALF + 10, half, min(24 * words.line + 16, 540)), max(SOLID, end)
+        lower = LINE_Y[1] - LINE_Y[0] if s.low else 0
+        image = _glass(s.ground, first + lower, width, half, end - first, 44 * words.title + 4 if hide else 0, 1.0 if hide else 0.75)
+        p.drawImage(QRectF(0, first, image.width() * 4, image.height() * 4), image)
+    p.save()
+    p.translate(width / 2, shift)
+    p.scale(grow, grow)
+    p.translate(-CALL / 2, 0)
+    if not over:                                        # nobody knows what is behind it there
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 125))
+        if a is not None:
+            p.drawRoundedRect(QRectF(0, top, CALL, bottom - top), 18, 18)
+        if small:
+            p.drawRoundedRect(QRectF(CALL / 2 - small[2] / 2 - 20, bottom + 2, small[2] + 40, 42), 12, 12)
     if a is not None:
-        hot = a.kind in ("parry", "dodge", "jump", "break")
-        tone = DANGER if hot else YELLOW
-        age = s.t - a.since
-        pop = 1.0 + 0.22 * max(0.0, 1 - age / 0.28) if age >= 0 else 1.0
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 125))
-        # a follow-up without a hint is drawn low, because then the thing to look at is the fight
-        slim = not a.text
-        height, middle, k = (116, 48, 0.78) if slim else (196, 70, 1.0)
-        p.drawRoundedRect(QRectF(0, 0, ALERT[2], height), 18, 18)
-        p.setBrush(tone)
-        # shape as well as colour: a diamond means react to a hit, a circle means a task
-        if hot:
-            p.drawPolygon(_diamond(66, middle, 56 * k))
-        else:
-            p.drawEllipse(QPointF(66, middle), 48 * k, 48 * k)
-        text(p, 66, middle + 20 * k, _SHAPE.get(a.kind, "!"), 54 * k, WHITE, outline=6)
-        number = "" if a.left is None else seconds(a.left)
-        room = ALERT[2] - 140 - (210 if number else 20)
-        size = _fit(a.call, room, 78 if not slim else 62, 40)
-        p.save()
-        p.translate(140, middle + 28 * k)
-        p.scale(pop, pop)
-        text(p, 0, 0, a.call, size, WHITE, "l", 8)
-        p.restore()
-        if number:
-            text(p, ALERT[2] - 26, middle + 46 * k, number, 124 * k, WHITE if a.phase == "strike" or a.left is None or a.left > 3 else YELLOW, "r", 9)
-        if a.text:
-            size = _fit(a.text, ALERT[2] - 60, 34, 22)
-            text(p, ALERT[2] / 2, 160, a.text, size, QColor(235, 235, 235), outline=5)
-        # the bar closes to the centre: empty means impact
-        centre, half, low = ALERT[2] / 2, ALERT[2] / 2 - 24, height - 20
-        share = 0.0
-        if a.left is not None and a.span:
-            share = min(1.0, a.left / a.span) if a.phase != "strike" else min(1.0, a.left / 4)
-        p.fillRect(QRectF(centre - half, low, half * 2, 12), QColor(0, 0, 0, 170))
-        p.fillRect(QRectF(centre - half * share, low, half * 2 * share, 12), WHITE if a.phase == "strike" else tone)
-        y_side = height + 36.0
-    if s.side:
-        marked = s.side[0].startswith("点名")
-        pictures = [name_image(n) for n in s.names] if marked else []
-        rest = "".join("    " + line for line in s.side[1:3])
-        extra = sum(q.width() + 14 for q in pictures)
-        size = _fit(s.side[0] + rest, ALERT[2] - 40 - extra, 38, 24)
-        total = _width(s.side[0] + rest, size) + extra
-        left = ALERT[2] / 2 - total / 2
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 125))
-        p.drawRoundedRect(QRectF(left - 20, y_side - 40, total + 40, 54), 12, 12)
-        x = left + text(p, left, y_side, s.side[0], size, DANGER if marked else YELLOW, "l", 6)
-        for q in pictures:                              # right behind "点名："
-            p.drawImage(QPointF(x + 8, y_side - 38), q)
-            x += q.width() + 14
-        text(p, x, y_side, rest, size, DANGER if marked else YELLOW, "l", 6)
+        _call(p, a, s.t, slim, bottom - 22)
+    if small:
+        _small_lines(p, s.side[0], bottom + 32, *small)
+    p.restore()
+
+
+def _call(p: QPainter, a: Alert, now: float, slim: bool, low: float) -> None:
+    hot = a.kind in ("parry", "dodge", "jump", "break")
+    tone = DANGER if hot else YELLOW
+    age = now - a.since
+    pop = 1.0 + 0.22 * max(0.0, 1 - age / 0.28) if age >= 0 else 1.0
+    middle, k = 92, 0.78 if slim else 1.0               # the call itself never moves, whatever comes after it
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(tone)
+    # shape as well as colour: a diamond means react to a hit, a circle means a task
+    if hot:
+        p.drawPolygon(_diamond(66, middle, 56 * k))
+    else:
+        p.drawEllipse(QPointF(66, middle), 48 * k, 48 * k)
+    text(p, 66, middle + 20 * k, _SHAPE.get(a.kind, "!"), 54 * k, WHITE, outline=6)
+    number = "" if a.left is None else seconds(a.left)
+    room = CALL - 140 - (210 if number else 20)
+    size = _fit(a.call, room, 78 if not slim else 62, 40)
+    p.save()
+    p.translate(140, middle + 28 * k)
+    p.scale(pop, pop)
+    text(p, 0, 0, a.call, size, WHITE, "l", 8)
+    p.restore()
+    if number:
+        text(p, CALL - 26, middle + 46 * k, number, 124 * k, WHITE if a.phase == "strike" or a.left is None or a.left > 3 else YELLOW, "r", 9)
+    if not slim:
+        size = _fit(a.text, CALL - 40, 36, 22)
+        text(p, CALL / 2, 197, a.text, size, QColor(235, 235, 235), outline=5)
+    # the bar closes to the centre: empty means impact
+    centre, half = CALL / 2, CALL / 2 - 24
+    share = 0.0
+    if a.left is not None and a.span:
+        share = min(1.0, a.left / a.span) if a.phase != "strike" else min(1.0, a.left / 4)
+    p.fillRect(QRectF(centre - half, low, half * 2, 12), QColor(0, 0, 0, 170))
+    p.fillRect(QRectF(centre - half * share, low, half * 2 * share, 12), WHITE if a.phase == "strike" else tone)
+
+
+def _small(s: Scene) -> tuple[str, float, float, list[QImage]]:
+    """What the small lines need: the rest of the words, their size, the width of it all and the names of the marked."""
+    pictures = [name_image(n) for n in s.names] if s.side[0].startswith("点名") else []
+    rest = "".join("    " + line for line in s.side[1:3])
+    extra = sum(q.width() + 14 for q in pictures)
+    size = _fit(s.side[0] + rest, CALL - 40 - extra, 38, 24)
+    return rest, size, _width(s.side[0] + rest, size) + extra, pictures
+
+
+def _small_lines(p: QPainter, first: str, y: float, rest: str, size: float, total: float, pictures: list[QImage]) -> None:
+    colour = DANGER if first.startswith("点名") else YELLOW
+    x = CALL / 2 - total / 2
+    x += text(p, x, y, first, size, colour, "l", 6)
+    for q in pictures:                                  # right behind "点名："
+        p.drawImage(QPointF(x + 8, y - 38), q)
+        x += q.width() + 14
+    text(p, x, y, rest, size, colour, "l", 6)
 
 
 @lru_cache(maxsize=256)

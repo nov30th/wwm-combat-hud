@@ -22,6 +22,7 @@ class Region:
     h: int
     ax: float
     ay: float
+    shrink: int = 1          # it is handed on so many times smaller
 
     def on(self, width: int, height: int) -> tuple[int, int, int, int]:
         s = min(width / REF_W, height / REF_H)
@@ -37,6 +38,7 @@ PROMPT = Region(1400, 280, 1040, 520, 0.5, 0.0)
 BOSS = Region(1100, 0, 1840, 300, 0.5, 0.0)
 PARTY = Region(160, 1320, 760, 760, 0.0, 1.0)
 METER = Region(3270, 310, 540, 540, 1.0, 0.0)
+FIELD = Region(480, 240, 2880, 1080, 0.5, 0.5, 2)     # the scene itself, only while something in it has to be found
 
 REGIONS: dict[str, Region] = {
     "skills": SKILLS,
@@ -45,6 +47,7 @@ REGIONS: dict[str, Region] = {
     "boss": BOSS,
     "party": PARTY,
     "meter": METER,
+    "field": FIELD,
 }
 
 # Slot centres inside SKILLS.

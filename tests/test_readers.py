@@ -408,3 +408,63 @@ def test_a_hidden_list_is_not_read_as_ten_dying_players():
     rng = np.random.default_rng(1)
     scenery = np.clip(rng.normal(45, 18, (190, 190, 3)), 0, 255).astype(np.uint8).repeat(4, axis=0).repeat(4, axis=1)
     assert r.read(scenery) == []
+
+
+# ---- marks in the scene itself -------------------------------------------------------------------
+
+def test_dice_belong_to_the_name_under_them(reader):
+    own, other = sorted(reader.field.dice(frame("scene_dice")), key=lambda d: -d.size)
+    assert (own.pips, own.owner) == ((2, 4, 5), "me") and (other.pips, other.owner) == ((6, 2, 5), "other")
+
+
+def test_a_letter_over_a_die_does_not_change_its_number(reader):
+    assert [d.pips for d in reader.field.dice(frame("scene_dice_covered"))] == [(1, 2, 1)]
+
+
+def test_a_die_that_is_half_hidden_is_not_guessed(reader):
+    f = frame("scene_dice_boss")
+    assert [d.pips for d in reader.field.dice(f)] == [(2,)]
+    f[:, :26] = 90                                   # one of its two pips is gone now
+    assert reader.field.dice(f) == []
+
+
+@pytest.mark.parametrize("size", [28, 34, 44, 56])
+def test_every_face_near_and_far(reader, size):
+    from wwmhud.vision.field import FACES, PIPS
+
+    for bits, number in FACES.items():
+        big = np.full((400, 400, 3), 70, np.uint8)
+        cv2.rectangle(big, (50, 50), (350, 350), (250, 250, 250), -1)
+        for (x, y), bit in PIPS.items():
+            if bits & bit:
+                cv2.circle(big, (50 + round(300 * x), 50 + round(300 * y)), 30, (70, 70, 70), -1)
+        f = cv2.resize(big, None, fx=size / 300, fy=size / 300, interpolation=cv2.INTER_AREA)
+        assert [d.pips for d in reader.field.dice(f)] == [(number,)], (number, size)
+
+
+def test_only_the_bombs_count_not_everything_with_a_number(reader):
+    assert reader.field.beads(frame("scene_bombs")) == [10]
+    assert reader.field.beads(frame("scene_bomb_and_cat")) == [1]       # the cat has such a disc as well, with a 5
+    assert reader.field.beads(frame("scene_coins")) == []
+
+
+def test_nothing_else_on_the_screen_looks_like_dice_or_bombs(reader):
+    for path in FIXTURES.glob("*.png"):
+        if not path.name.startswith("scene_"):
+            f = frame(path.stem)
+            assert reader.field.beads(f) == [] and not [d for d in reader.field.dice(f) if len(d.pips) == 3], path.name
+
+
+@pytest.mark.parametrize("height", [2160, 1440, 1080])
+def test_a_marker_of_the_game_behind_the_words_is_noticed(reader, height):
+    def marked(f):
+        if height < 2160:
+            f = cv2.resize(cv2.resize(f, None, fx=height / 2160, fy=height / 2160, interpolation=cv2.INTER_AREA), f.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+        return reader.read({"prompt": f}, 0.0).marked
+
+    f = frame("prompt_gold")
+    assert not marked(f)
+    mark = np.repeat(np.repeat(frame("scene_distance"), 2, axis=0), 2, axis=1)      # it was cut at half size
+    f[60 : 60 + mark.shape[0], 700 : 700 + mark.shape[1]] = mark
+    assert marked(f)
+    assert not any(marked(frame(n)) for n in ("prompt_red", "prompt_burning", "prompt_none"))

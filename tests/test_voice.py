@@ -113,3 +113,87 @@ def test_all_words_are_about_equally_loud():
 
     levels = [loudness(p) for p in SOUNDS.glob("say_*.wav")]
     assert max(levels) - min(levels) < 4
+
+
+# ---- tones ---------------------------------------------------------------------------------------
+
+LEVELS = PromptBook(ROOT / "assets" / "prompts.json").levels()
+
+
+def spectrum(x):
+    import numpy as np
+
+    return np.abs(np.fft.rfft(x * np.hanning(len(x))))
+
+
+def test_every_call_has_its_tone_and_the_words_stay_clear(tmp_path):
+    import numpy as np
+
+    v = voice.Voice([SOUNDS])
+    v.prepare(LEVELS, tmp_path)
+    assert set(voice.LEVELS) | set(LEVELS) == set(v._mixed)
+    assert not set(voice.COUNT) & set(v._mixed)      # a countdown is short enough as it is
+    for phrase in ("卸势", "点你了", "全员上墙"):
+        level = {**LEVELS, **voice.LEVELS}[phrase]
+        whole, words, lead = voice.samples(v._find(phrase)), voice.samples(SOUNDS / voice.file_name(phrase)), voice.TONES[level]
+        start = int(lead * 22050)
+        assert len(whole) == max(start + len(words), len(voice.samples(SOUNDS / f"tone_{level}.wav")))
+        assert np.abs(whole[: start // 2]).max() > 0.1 and lead <= 0.3
+        spoken = whole[start : start + len(words)]
+        assert float(np.corrcoef(spoken, words)[0, 1]) > 0.9, phrase
+    v.tones = False
+    assert v._find("卸势").parent == SOUNDS
+
+
+def test_the_tones_tell_how_bad_it_is():
+    from collections import Counter
+
+    assert LEVELS["全员上墙"] == "deadly" and LEVELS["连卸三次"] == "danger" and LEVELS["盖骰子"] == "notice"
+    share = Counter(LEVELS.values())
+    assert share["deadly"] < share["danger"] < share["notice"]       # the worst one has to stay rare
+    parts = {level: spectrum(voice.samples(SOUNDS / f"tone_{level}.wav")[:2600]) for level in voice.TONES}
+    for a in parts:
+        for b in parts:
+            assert a == b or float(parts[a] @ parts[b]) / float((parts[a] @ parts[a]) * (parts[b] @ parts[b])) ** 0.5 < 0.7, (a, b)
+
+
+def test_sounds_of_the_players_own_come_first(tmp_path):
+    import shutil
+
+    own, log = tmp_path / "音效", []
+    own.mkdir()
+    shutil.copy(ROOT / "tests" / "fixtures" / "tone.ogg", own / "致命.ogg")
+    shutil.copy(ROOT / "tests" / "fixtures" / "tone.ogg", own / "补伞.ogg")
+    with wave.open(str(own / "嘀.wav"), "wb") as f:       # as sound programs write them
+        f.setnchannels(2)
+        f.setsampwidth(3)
+        f.setframerate(48000)
+        f.writeframes(b"\x00\x00\x20" * 2 * 4800)
+    (own / "点名.mp3").write_bytes(b"this is not a sound")
+    v = voice.Voice([SOUNDS], log=log.append, own=own)
+    v.prepare(LEVELS, tmp_path / "mixed")
+    assert (own / "说明.txt").exists() and len(log) == 1 and "#mark" in log[0]
+    assert len(voice.samples(v._find("#beep"))) == pytest.approx(2205, abs=2) and float(voice.samples(v._find("#beep")).max()) == pytest.approx(0.25, abs=0.01)
+    assert len(voice.samples(v._find("补伞"))) == pytest.approx(0.52 * 22050, rel=0.05)
+    assert len(voice.samples(v._find("全员上墙"))) > len(voice.samples(SOUNDS / voice.file_name("全员上墙"))) + 0.4 * 22050
+    assert v._find("点你了").parent == tmp_path / "mixed" and v._find("#low").parent == SOUNDS      # the rest is as shipped
+    old = set((tmp_path / "mixed").glob("*.wav"))
+    (own / "致命.ogg").unlink()
+    again = voice.Voice([SOUNDS], own=own)
+    again.prepare(LEVELS, tmp_path / "mixed")
+    assert set((tmp_path / "mixed").glob("*.wav")) != old and all(p.exists() for p in again._mixed.values())
+
+
+def test_a_number_that_has_to_wait_is_not_said_any_more(played, monkeypatch):
+    names = {voice.file_name(p): p for p in ["一", "二", "三", "点名去场边"]}
+    monkeypatch.setattr(voice.winsound, "PlaySound", lambda path, flags: played.append(names[Path(path).name]))
+    v = voice.Voice([SOUNDS])
+    v._queue.append((time.monotonic() - 0.4, "二"))
+    v._wake.set()
+    time.sleep(0.2)
+    assert played == []
+    v.say("点名去场边")
+    time.sleep(0.5)
+    v.say("一")                                      # the last one cuts in, whatever is being said
+    time.sleep(0.15)
+    assert played == ["点名去场边", "一"]

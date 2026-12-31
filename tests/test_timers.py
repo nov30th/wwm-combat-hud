@@ -3,13 +3,16 @@
 import json
 from pathlib import Path
 
+import math
+
 import numpy as np
 import pytest
 
-from wwmhud.timers import BannerTracker, BuffTimer, SkillTimer
+from wwmhud.timers import DiceTimer, SceneTimer, BannerTracker, BuffTimer, SkillTimer
 from wwmhud.vision.buffs import BuffReading
 from wwmhud.vision.digits import Number
 from wwmhud.vision.prompt import PromptReading
+from wwmhud.vision.field import Dice
 from wwmhud.vision.slots import SlotReading
 
 A, B = np.eye(400)[0], np.eye(400)[1]
@@ -278,3 +281,103 @@ def test_a_flash_at_the_full_line_resumes_the_same_banner():
         first = b.update(PromptReading("gold", i / 72, False, text, text), 100 + i / 15) or first
     assert b.update(None, 105.4) is None and b.update(None, 105.5) is None
     assert b.update(PromptReading("gold", 0.8, True, blank, blank), 105.7) is None and b.current is first
+
+
+# ---- numbers in the scene ------------------------------------------------------------------------
+
+def roll(*pips, owner="me", size=40):
+    return Dice(tuple(pips), owner, size)
+
+
+def test_dice_count_once_they_were_read_several_times():
+    d = DiceTimer(3, own=False)
+    for i in range(3):
+        d.update([roll(5, 2, 2)], i / 15)
+    assert not any(d.numbers(0.2))
+    d.update([roll(5, 2, 2)], 0.2)
+    assert d.numbers(0.2) == (5, 2, 2)
+    for i in range(30):                              # every third picture shows something wrong
+        d.update([roll(6, 2, 3) if i % 3 == 0 else roll(5, 2, 2)], 0.3 + i / 15)
+        assert d.numbers(0.3 + i / 15) == (5, 2, 2)
+
+
+def test_each_die_is_followed_by_itself():
+    d = DiceTimer(3, own=False)
+    for i in range(8):
+        d.update([roll(0, 2, 1)], i / 15)            # a letter covers the first one
+    assert d.numbers(0.5) == (0, 2, 1)
+    for i in range(6):
+        d.update([roll(4, 0, 1)], 0.6 + i / 15)
+    assert d.numbers(1.0) == (4, 2, 1)
+
+
+def test_dice_thrown_again_replace_the_old_ones_and_old_ones_are_forgotten():
+    d = DiceTimer(1, own=False)
+    for i in range(10):
+        d.update([roll(1)], i / 15)
+    assert d.numbers(0.7) == (1,)
+    for i in range(5):
+        d.update([roll(2)], 1 + i / 15)
+    assert d.numbers(1.4) == (2,) and d.numbers(3.0) == (2,)
+    assert d.numbers(5.0) == (0,)                    # not seen for more than three seconds
+
+
+def test_dice_that_are_always_thrown_again_do_not_count_before_that():
+    d = DiceTimer(3, own=False, settled=3.0)
+    for i in range(40):
+        d.update([roll(4, 2, 1)], i / 15)
+        assert not any(d.numbers(i / 15))
+    for i in range(5):
+        d.update([roll(1, 2, 1)], 3.0 + i / 15)
+    assert d.numbers(3.4) == (1, 2, 1)
+    d.land(9.0)                                      # the first hit: whatever flies past now changes nothing
+    d.update([roll(1, 2, 1)], 8.9)
+    for i in range(9):
+        d.update([roll(6, 6, 6)], 9.1 + i / 15)
+    assert d.numbers(3.4) == d._final
+
+
+def test_the_dice_of_others_are_not_the_players():
+    d = DiceTimer(3, own=True)
+    for i in range(6):
+        d.update([roll(6, 2, 5, owner="other", size=52), roll(3, 3, 3, owner="", size=50)], i / 15)
+    assert not any(d.numbers(0.4))
+    for i in range(6):
+        d.update([roll(6, 2, 5, owner="other", size=52), roll(2, 4, 5, size=44)], 0.5 + i / 15)
+    assert d.numbers(0.9) == (2, 4, 5)
+
+
+def falling(timer, end, start, until, seen=lambda t: True, more=lambda t: [], rate=5):
+    for i in range(int((until - start) * rate)):
+        t = start + i / rate
+        timer.update(([math.ceil(end - t)] if seen(t) and t < end else []) + more(t), t)
+
+
+@pytest.mark.parametrize("offset", [0.05, 0.3, 0.6, 0.95])
+def test_a_countdown_in_the_scene_is_known_to_half_a_second(offset):
+    s, end = SceneTimer(), 112 + offset
+    falling(s, end, 100.0, 103.0)
+    assert s.end == pytest.approx(end, abs=0.5)
+    falling(s, end, 103.0, 112.0, seen=lambda t: False)      # the player looks elsewhere: it runs on
+    assert s.end == pytest.approx(end, abs=0.5)
+
+
+def test_a_number_that_stays_is_no_countdown():
+    s = SceneTimer()
+    for i in range(200):
+        s.update([5], i / 5)
+        assert s.end is None
+
+
+def test_numbers_that_flash_up_are_no_countdown():
+    for seed in range(40):
+        g, s = np.random.default_rng(seed), SceneTimer()
+        for i in range(300):
+            s.update([int(g.integers(1, 14))] if g.random() < 0.05 else [], i / 5)
+        assert s.end is None, seed
+
+
+def test_a_wrong_reading_now_and_then_does_not_move_a_countdown():
+    s = SceneTimer()
+    falling(s, 112.3, 100.0, 111.0, more=lambda t: [13] if round(t * 5) % 7 == 0 else [])
+    assert s.end == pytest.approx(112.3, abs=0.5)

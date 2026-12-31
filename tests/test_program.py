@@ -37,15 +37,165 @@ def shots():
     return regions
 
 
-def test_the_call_panel_never_covers_the_games_own_words(program):
+def over_the_words(program, size, scale=1.0, low=False, letters=15, **scene):
+    """How dense the overlay is (0 to 255) where the game writes its prompt, and right above and below that."""
+    from PySide6.QtGui import QImage
+
+    from wwmhud.layout import LINE_CX, LINE_Y, PROMPT
     from wwmhud.tracker import Scene
 
-    panel, places = program.panels["alert"], []
+    screen = np.zeros((size[1], size[0]), np.uint8)
+    panel = program.panels["alert"]
+    program.capture.area = (0, 0, *size)
+    program._set_scale(scale)
+    panel.show_scene(Scene(100.0, True, low=low, **scene))
+    panel.place(program.capture.area, scale, program.capture.mode != "monitor" or panel.unseen)
+    image = panel.grab().toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    drawn = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4)[..., 3]
+    x, y = max(0, panel.x()), panel.y()
+    part = drawn[: size[1] - y, x - panel.x() :][:, : size[0] - x]
+    screen[y : y + part.shape[0], x : x + part.shape[1]] = part
+    left, top, width, _ = PROMPT.on(*size)
+    unit, line = width / PROMPT.w, LINE_Y[low]
+
+    def box(x0, x1, y0, y1):
+        return screen[round(top + (line + y0) * unit) : round(top + (line + y1) * unit), round(left + (LINE_CX + x0) * unit) : round(left + (LINE_CX + x1) * unit)]
+
+    words = [box(-384, 384, -102, -24), box(-432, 432, -8, 8), box(-24 * letters, 24 * letters, 80, 138)]      # nine letters, the line, the instruction
+    return words, box(-700, 700, -200, -122), box(-700, 700, 178, 430)
+
+
+SIZES = [(3840, 2160), (2560, 1440), (1920, 1080), (2560, 1600), (3440, 1440)]
+
+
+def known(letters=15, **more):
+    from wwmhud.tracker import Alert, Words
+
+    return {"alert": Alert("去首领点数的地 卸", "首领头顶几点去几号地", "parry", "windup", 3.2, 5.0, 90.0), "words": Words(True, line=letters), **more}
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_known_prompt_is_hidden_and_the_view_below_stays_free(program, size):
     for low in (False, True):
-        panel.show_scene(Scene(0.0, low=low))
-        panel.place((0, 0, 3840, 2160), 1.0)
-        places.append(panel.y())
-    assert places[0] > 575 and places[1] > 775      # where the instruction ends, at either height
+        for letters in (6, 15, 20):
+            words, above, below = over_the_words(program, size, low=low, letters=letters, **known(letters), side=["点名：3号"])
+            assert min(w.min() for w in words) >= 250, (low, letters)
+            assert above.max() == 0 and below.max() == 0
+
+
+def test_the_size_chosen_in_the_menu_changes_the_call_but_not_what_it_hides(program):
+    for scale in (0.7, 0.85, 1.25, 1.5):
+        words, above, below = over_the_words(program, (3840, 2160), scale, **known())
+        assert min(w.min() for w in words) >= 250 and above.max() == 0
+        assert (below.max() > 0) == (scale > 1.1)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_words_nobody_knows_stay_readable(program, size):
+    from wwmhud.tracker import Alert, Words
+
+    strange = Alert("躲开", "小心首领横扫，注意躲避！", "dodge", "windup", 3.2, 5.0, 90.0)
+    for scale in (0.7, 1.0, 1.5):
+        for scene in ({"alert": strange}, {"alert": strange, "side": ["点名：3号"]}, {"side": ["点名：3号"]}):
+            words, above, below = over_the_words(program, size, scale, words=Words(False), **scene)
+            assert max(w.max() for w in words) == 0 and above.max() == 0
+            assert below.max() > 150                 # the call stands right under them
+    words, _, below = over_the_words(program, size, words=Words(True, line=15), side=["点名：3号"])
+    assert max(w.max() for w in words) == 0 and below.max() > 150       # the hit is over: nothing left to say instead
+
+
+def test_nothing_stands_over_the_bosss_head_when_the_prompt_asks_for_his_dice(program):
+    from wwmhud.tracker import Alert, Words
+
+    first = Alert("连卸三次", "首领头顶三个点数从左到右，几点去几号地", "parry", "windup", 3.2, 9.3, 90.0, look=True)
+    later = Alert("看下一个点数 再卸", "", "parry", "windup", 2.0, 2.5, 99.0, look=True)
+    other = Alert("砸下来瞬间卸", "条满后约一秒才砸到，别卸早了", "parry", "windup", 0.8, 1.1, 99.0)
+    words = Words(False, line=13)
+    for scene in ({"alert": first, "words": words}, {"alert": other, "words": words}, {"alert": later}):       # the dice outlast the words
+        words, above, below = over_the_words(program, (3840, 2160), **scene)
+        assert max(w.max() for w in words) == 0 and above.max() == 0 and below.max() > 150
+
+
+def test_nothing_is_left_behind_when_a_call_goes(program):
+    """Errors while drawing are only printed by Qt, and pictures then pile up on each other."""
+    from PySide6.QtGui import QImage, QPainter
+
+    from wwmhud.tracker import Scene, Words
+    from wwmhud.ui import paint
+
+    for scene in (Scene(100.0, True), Scene(100.0, True, words=Words(True, line=15)), Scene(100.0, True, words=Words(False))):
+        for over in (True, False):
+            image = QImage(1400, 470, QImage.Format.Format_ARGB32)
+            image.fill(0)
+            p = QPainter(image)
+            paint.alert(p, scene, over=over)
+            p.end()
+            assert not np.frombuffer(image.constBits(), np.uint8).any()
+    words, above, below = over_the_words(program, (3840, 2160), words=Words(True, line=15))
+    assert max(part.max() for part in (*words, above, below)) == 0
+
+
+def test_a_very_long_title_is_hidden_as_well(program):
+    from wwmhud.prompts import PromptBook
+    from wwmhud.tracker import Alert, Words
+
+    meaning = PromptBook(ROOT / "assets" / "prompts.json").explain("", "本体虚影，各送一货！", 1.0)
+    alert = Alert(meaning.call, meaning.tip, meaning.kind, "windup", 60.0, 81.0, 90.0)
+    over_the_words(program, (3840, 2160), alert=alert, words=Words(True, meaning.wide, 10))
+    panel = program.panels["alert"]
+    picture = panel.grab().toImage()
+    ends = [picture.pixelColor(1919 + side * 600 - panel.x(), y - panel.y()).alpha() for side in (-1, 1) for y in (330, 355, 390)]
+    assert min(ends) >= 250                          # 立契通货·铃铛香炉与金丝绣球 reaches 604 pixels to both sides
+
+
+def test_the_overlay_does_not_hide_from_itself_what_it_reads(program):
+    """A picture of the whole screen shows the overlay too, unless Windows leaves it out of all pictures."""
+    program.capture.mode, panel = "monitor", program.panels["alert"]
+    for scene in (known(), {"alert": known()["alert"]}):
+        words, above, below = over_the_words(program, (3840, 2160), **scene)
+        assert max(w.max() for w in words) == 0 and above.max() == 0 and below.max() > 150
+    panel.unseen = True
+    assert min(w.min() for w in over_the_words(program, (3840, 2160), **known())[0]) >= 250
+    panel.unseen, program.capture.mode = False, "window"
+    assert min(w.min() for w in over_the_words(program, (3840, 2160), **known())[0]) >= 250
+
+
+def test_the_games_letters_do_not_show_through_the_glass(program):
+    from PySide6.QtGui import QImage, QPainter
+
+    from wwmhud.ui import paint
+
+    prompt = cv2.imread(str(FIXTURES / "prompt_red.png"))
+    glass = paint._glass(paint.ground_of(prompt), 0, 1400, 440, 270)
+    screen = np.full((500, 1400, 4), 255, np.uint8)
+    screen[: prompt.shape[0] - 20, 180:1220, :3] = prompt[20:, :][:500]
+    before = screen[..., :3].astype(int).copy()
+    image = QImage(screen.data, 1400, 500, 5600, QImage.Format.Format_RGB32)
+    p = QPainter(image)
+    p.drawImage(0, 0, glass.scaled(glass.width() * 4, glass.height() * 4))
+    p.end()
+    after = screen[..., :3].astype(int)
+    detail = lambda f: float(np.abs(np.diff(f[14:266, 262:1138], axis=1)).max(axis=2).max())  # noqa: E731
+    assert detail(before) > 120 and detail(after) < 12
+    assert after[14:266, 262:1138].max() < 100       # dark enough for white letters
+
+
+def test_a_call_that_was_moved_by_hand_stays_there_and_hides_nothing(program, tmp_path):
+    from wwmhud.app import Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"offsets": {"alert": [300, 120], "strip": [5, 6]}}), encoding="utf-8")      # up to 0.3.5
+    old = Settings(path)
+    assert old.values["offsets"] == {"alert": [300, 120 + 284], "strip": [5, 6]}
+    old.save()
+    assert Settings(path).values["offsets"]["alert"] == [300, 404]      # only once
+    path.write_text(json.dumps({"offsets": {"alert": [0, 0]}}), encoding="utf-8")
+    assert Settings(path).values["offsets"]["alert"] == [0, 0]          # never moved: the new place
+    panel = program.panels["alert"]
+    panel.offset = (300, 404)
+    words, _, _ = over_the_words(program, (3840, 2160), **known())
+    assert not panel.over and max(w.max() for w in words) == 0
+    panel.offset = (0, 0)
 
 
 def test_a_second_of_fight_end_to_end(program, tmp_path):
@@ -140,6 +290,25 @@ def test_menu_actions(program, tmp_path):
     assert program.settings.values["offsets"]["strip"] == [40, -25]
     program._set_panel("alert", False)
     program._set_voice(False)
+
+
+def test_the_program_says_who_made_it_and_which_version_it_is(program):
+    from wwmhud import __author__, __version__
+
+    assert __author__ == "HOHO``"
+    program.tick()
+    for text in (program.menu.actions()[0].text(), program.tray.toolTip(), (ROOT / "README.md").read_text(encoding="utf-8")[:80]):
+        assert __author__ in text and __version__ in text, text
+
+
+def test_the_countdown_can_be_switched_off(program):
+    said = []
+    program.voice.say, program._in_view = said.append, True
+    for on, expected in ((True, ["三", "二", "一", "#tick", "#beep"]), (False, ["#beep", "#beep"])):
+        said.clear()
+        program._set_countdown(on)
+        program._speak(["三", "二", "一", "#tick", "#beep"])
+        assert said == expected
 
 
 def test_whose_health_is_shown_is_chosen_in_the_menu(program, tmp_path):

@@ -22,15 +22,16 @@ from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
-from . import __version__  # noqa: E402
+from . import ABOUT, __author__, __version__  # noqa: E402
 from .capture import Capture, Shot  # noqa: E402
 from .keys import read_key  # noqa: E402
 from .ranking import Names, is_damage  # noqa: E402
 from .reader import HudReader  # noqa: E402
 from .timers import Banner  # noqa: E402
 from .tracker import Scene, Tracker  # noqa: E402
-from .ui.overlay import PANELS, Panel  # noqa: E402
-from .voice import FIXED, Voice, file_name, synthesise  # noqa: E402
+from .ui.overlay import PANELS, UNDER, Panel  # noqa: E402
+from .ui.paint import ground_of  # noqa: E402
+from .voice import COUNT, FIXED, Voice, file_name, synthesise  # noqa: E402
 
 FROZEN = getattr(sys, "frozen", False)
 ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
@@ -58,18 +59,22 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True}
 
     def __init__(self, path: Path):
         self.path = path
         self.values = dict(self.DEFAULTS)
         try:
-            self.values.update(json.loads(path.read_text(encoding="utf-8")))
+            self.values.update({"calls": "under", **json.loads(path.read_text(encoding="utf-8"))})
         except (OSError, ValueError):
             pass
         if "party" in self.values["hidden"]:         # up to 0.3.4 the list was either shown or not
             self.values["party"] = "off"
             self.values["hidden"] = [n for n in self.values["hidden"] if n != "party"]
+        moved = self.values["offsets"].get("alert")
+        if self.values["calls"] != "over" and moved and any(moved):              # up to 0.3.5 they stood under the game's words
+            self.values["offsets"] = {**self.values["offsets"], "alert": [moved[0], moved[1] + UNDER]}      # where he has put them
+        self.values["calls"] = "over"
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +92,7 @@ class Engine:
         # for "save this moment": the last half minute twice a second, small enough to keep, and the newest picture as it was
         self.history: deque[tuple[float, dict[str, bytes], str]] = deque(maxlen=60)
         self.newest: dict[str, np.ndarray] = {}
+        self.ground: np.ndarray | None = None        # what lies behind the boss prompt, see Scene.ground
         self._remembered = 0.0
         self.busy_ms = 0.0
         self._next: Shot | None = None
@@ -98,6 +104,7 @@ class Engine:
         self._text_wake = threading.Event()
         self._spoken: list[tuple[float, str]] = []
         self._told: dict[str, object] = {}
+        self.look = ""                               # what has to be found in the scene, see Tracker.looking
         threading.Thread(target=self._read_loop, name="reader", daemon=True).start()
         threading.Thread(target=self._text_loop, name="text", daemon=True).start()
 
@@ -117,14 +124,20 @@ class Engine:
                 continue
             started = time.perf_counter()
             try:
-                reading = self.reader.read(shot.regions, shot.t)
+                reading = self.reader.read(shot.regions, shot.t, self.look)
                 with self.lock:
                     fresh = self.tracker.update(reading)
                     self._spoken += self.tracker.take_sounds()
+                    self.look = self.tracker.looking(shot.t)
             except Exception as error:  # noqa: BLE001 - one odd frame must not end the session
                 self.log(f"read error: {type(error).__name__}: {error}")
                 continue
+            if not self.look:
+                self.newest.pop("field", None)
             self.newest.update(shot.regions)
+            self._log_scene(shot.t)
+            if "prompt" in shot.regions:
+                self.ground = ground_of(shot.regions["prompt"])
             if shot.t - self._remembered >= 0.5:
                 self._remembered = shot.t
                 self._remember(shot.t)
@@ -139,6 +152,20 @@ class Engine:
                 self._texts.append(fresh)
                 self._text_wake.set()
             self.busy_ms += 0.05 * ((time.perf_counter() - started) * 1000 - self.busy_ms)
+
+    def field_every(self) -> int:
+        """In how many shots the scene is needed once: fifteen times a second for dice, five for a countdown."""
+        return {"dice": 2, "beads": 6}.get(self.look, 0)
+
+    def _log_scene(self, t: float) -> None:
+        """What was found in the scene, once each, to check it against a recording later."""
+        dice, end = self.tracker.dice, self.tracker.bombs.end
+        numbers = dice.numbers(t) if dice is not None else ()
+        found = {"dice": numbers if any(numbers) else None, "bombs": None if end is None else round(end)}
+        for what, value in found.items():
+            if value is not None and value != self._told.get(what) and not (what == "bombs" and abs(value - self._told.get(what, 0)) < 3):
+                self.log(f"dice: {' '.join(str(n or '?') for n in value)}" if what == "dice" else f"bombs go off in {end - t:.1f} s")
+                self._told[what] = value
 
     def _text_loop(self) -> None:
         from .vision.text import TextReader, tight
@@ -224,6 +251,7 @@ class Engine:
         with self.lock:
             scene = self.tracker.scene(t)
             sounds, self._spoken = [s for _, s in self._spoken], []
+        scene.ground = self.ground
         return scene, sounds
 
     def _remember(self, t: float) -> None:
@@ -289,14 +317,15 @@ class Program:
     def __init__(self, app: QApplication, options: argparse.Namespace):
         self.app = app
         self.log = Log(DATA / "logs")
-        self.log(f"wwm-hud {__version__} starting")
+        self.log(f"wwm-hud {__version__} by {__author__} starting")
         self.settings = Settings(DATA / "settings.json")
         if options.screen:
             self.settings.values["whole_screen"] = True
         self.engine = Engine(self.log)
-        self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log)
+        self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log, DATA / "音效")
+        self.voice.tones = bool(self.settings.values["tones"])
         self._prepare_voice()
-        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log)
+        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, self.engine.field_every)
         offsets = self.settings.values["offsets"]
         self.panels = {name: Panel(name, tuple(offsets.get(name, (0, 0)))) for name in PANELS}
         for panel in self.panels.values():
@@ -320,10 +349,12 @@ class Program:
         missing = [p for p in phrases if not (ASSETS / "voice" / file_name(p)).exists()]
         if missing:
             threading.Thread(target=synthesise, args=(missing, DATA / "voice"), daemon=True).start()
+        threading.Thread(target=self.voice.prepare, args=(self.engine.tracker.book.levels(), DATA / "voice" / "mixed"), name="tones", daemon=True).start()
 
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(self.icons["waiting"])
         menu = QMenu()
+        menu.addAction(ABOUT).setEnabled(False)
         self.status_line = menu.addAction("启动中…")
         self.status_line.setEnabled(False)
         menu.addSeparator()
@@ -348,6 +379,8 @@ class Program:
 
         toggle("显示悬浮窗", True, self._set_visible)
         toggle("语音", self.voice.enabled, self._set_voice)
+        toggle("口令前的警告音", bool(self.settings.values["tones"]), self._set_tones)
+        toggle("3、2、1 倒数", bool(self.settings.values["countdown"]), self._set_countdown)
         for name, (_, _, title) in PANELS.items():
             if name != "party":
                 toggle(f"显示：{title}", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
@@ -363,9 +396,9 @@ class Program:
         menu.addAction("退出").triggered.connect(self.app.quit)
         self.menu = menu
         self.tray.setContextMenu(menu)
-        self.tray.setToolTip("燕云悬浮窗")
+        self.tray.setToolTip(ABOUT)
         self.tray.show()
-        self.tray.showMessage("燕云悬浮窗已启动", "进游戏后自动显示。右键托盘里的菱形图标可以设置和退出。", self.icons["on"], 5000)
+        self.tray.showMessage(f"燕云悬浮窗 {__version__} 已启动", f"进游戏后自动显示。右键托盘里的菱形图标可以设置和退出。\n作者 {__author__}", self.icons["on"], 5000)
 
     # ---- menu actions ----------------------------------------------------------------------------
 
@@ -374,6 +407,14 @@ class Program:
 
     def _set_voice(self, on: bool) -> None:
         self.voice.enabled = self.settings.values["voice"] = on
+        self.settings.save()
+
+    def _set_tones(self, on: bool) -> None:
+        self.voice.tones = self.settings.values["tones"] = on
+        self.settings.save()
+
+    def _set_countdown(self, on: bool) -> None:
+        self.settings.values["countdown"] = on
         self.settings.save()
 
     def _set_panel(self, name: str, on: bool) -> None:
@@ -422,10 +463,7 @@ class Program:
         area = self.capture.area
         if now - self._looked > 0.25:
             self._looked, self._in_view = now, self.always or self.capture.in_view
-        for phrase in sounds:
-            if self._in_view:
-                self.voice.say(phrase)
-            self.log(f"sound {phrase}" + ("" if self._in_view else "  (not played: another window is in front)"))
+        self._speak(sounds)
         hidden, whose = self.settings.values["hidden"], self.settings.values["party"]
         scene.party = scene.rows(whose)
         if whose == "off":
@@ -433,7 +471,8 @@ class Program:
         for name, panel in self.panels.items():
             show = self.moving or (self.visible and self._in_view and scene.visible and area is not None and name not in hidden)
             if area is not None and not self.moving:
-                panel.place(area, float(self.settings.values["scale"]))
+                # a picture of the game's window never shows what lies over it, one of the whole screen does
+                panel.place(area, float(self.settings.values["scale"]), self.capture.mode != "monitor" or panel.unseen)
             elif self.moving and area is None:
                 g = self.app.primaryScreen().geometry()
                 panel.place((g.x(), g.y(), g.width(), g.height()), float(self.settings.values["scale"]))
@@ -443,6 +482,14 @@ class Program:
                 panel.setVisible(show)
         if now - self._checked > 2:
             self._report(now, scene)
+
+    def _speak(self, sounds: list[str]) -> None:
+        if not self.settings.values["countdown"]:    # the last second still beeps
+            sounds = ["#beep" if s == COUNT[0] else s for s in sounds if s not in (*COUNT[1:], "#tick")]
+        for phrase in sounds:
+            if self._in_view:
+                self.voice.say(phrase)
+            self.log(f"sound {phrase}" + ("" if self._in_view else "  (not played: another window is in front)"))
 
     def _report(self, now: float, scene: Scene) -> None:
         rate = (self.capture.frames - self._frames) / (now - self._checked)
@@ -460,7 +507,7 @@ class Program:
         if kind != self._status:
             self._status = kind
             self.tray.setIcon(self.icons[icon])
-            self.tray.setToolTip("燕云悬浮窗 - " + kind)
+            self.tray.setToolTip(f"{ABOUT}\n{kind}")
             self.log(f"status: {status} (area {self.capture.area}, mode {self.capture.mode})")
 
     def close(self) -> None:

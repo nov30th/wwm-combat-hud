@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .vision.buffs import BuffReading
+from .vision.field import Dice
 from .vision.prompt import PromptReading
 from .vision.slots import SlotReading
 from .vision.text import ink_of, still_there
@@ -467,3 +468,72 @@ class BannerTracker:
         if p is None or not p.speed_known or p.burning_since is not None or not p.full_at:
             return None
         return p if p.hit_at - t > 0.3 else None
+
+
+class DiceTimer:
+    """The numbers on a row of dice, each followed by itself: letters and spells cover some of them, and they are thrown again
+    while the prompt runs. A number counts once it was read several times in a row, and only as long as it is seen now and
+    then. After the first hit nothing changes any more."""
+
+    STEADY, OLD = 4, 3.0
+
+    def __init__(self, count: int, own: bool, settled: float = 0.0):
+        self.count, self.own = count, own            # own: over the player's head, else over the boss
+        self.settled = settled                       # before that they are always thrown once more
+        self._value, self._next, self._times, self._seen = [0] * count, [0] * count, [0] * count, [-1e9] * count
+        self._final: tuple[int, ...] | None = None
+
+    def update(self, rows: list[Dice], t: float) -> None:
+        if t < self.settled or self._final is not None:
+            return
+        rows = [r for r in rows if len(r.pips) == self.count and (r.owner == "me" or not self.own)]
+        if not rows:
+            return
+        for i, n in enumerate(max(rows, key=lambda r: r.size).pips):         # the player stands nearest, so his are the largest
+            if not n:
+                continue
+            self._times[i] = self._times[i] + 1 if n == self._next[i] else 1
+            self._next[i] = n
+            if self._times[i] >= self.STEADY:
+                self._value[i] = n
+            if n == self._value[i]:
+                self._seen[i] = t
+
+    def land(self, t: float) -> None:
+        """The first hit is there."""
+        self._final = self._final or self.numbers(t)
+
+    def numbers(self, t: float) -> tuple[int, ...]:
+        """0 where nothing is certain."""
+        return self._final or tuple(n if t - seen < self.OLD else 0 for n, seen in zip(self._value, self._seen))
+
+
+class SceneTimer:
+    """A number in the scene that goes down by one every second. Whatever else looks like a number does not do that, so it
+    is believed once it was seen going down and several readings mean the same end; then it runs on by itself, seen or not."""
+
+    NEEDED, LOOSE = 6, 0.45
+
+    def __init__(self) -> None:
+        self.end: float | None = None
+        self._ends: deque[tuple[float, float, int]] = deque(maxlen=60)       # when it was read, the end that means, and the number
+
+    def update(self, numbers: list[int], t: float) -> bool:
+        """True when the end has just become known. A 3 is shown while between two and three seconds are left."""
+        for n in numbers:
+            if 1 <= n <= 20:
+                self._ends.append((t, t + n - 0.5, n))
+        recent = [r for r in self._ends if t - r[0] < 6]
+        if not recent or not numbers:
+            return False
+        middle = float(np.median([e for _, e, _ in recent]))
+        same = [(e, n) for _, e, n in recent if abs(e - middle) <= 0.5 + self.LOOSE]
+        if len(same) < self.NEEDED or len(same) < 0.7 * len(recent) or len({n for _, n in same}) < 2:
+            return False
+        fresh = self.end is None or abs(self.end - middle) > 2
+        self.end = (min(same)[0] + max(same)[0]) / 2          # each is right to half a second, both ways
+        return fresh
+
+    def clear(self) -> None:
+        self.end = None
+        self._ends.clear()

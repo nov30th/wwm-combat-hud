@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from wwmhud.prompts import PromptBook
+from wwmhud.vision.boss import BossReading
 
 BOOK = PromptBook(Path(__file__).resolve().parent.parent / "assets" / "prompts.json")
 
@@ -120,7 +121,7 @@ def test_the_second_hit_is_counted_down_after_the_banner_is_gone(tracker):
     late = [(age, left) for age, call, left in shown if call == "第二波 慢点跳"]
     assert late[0][0] == pytest.approx(4.0, abs=0.2) and late[-1][0] == pytest.approx(9.7, abs=0.2)
     assert all(left == pytest.approx(9.4 - age, abs=0.2) for age, left in late if age < 9.3)
-    assert ("#beep" in [w for at, w in said if 8.2 < at < 8.7]) and ("还有第二波" in [w for at, w in said if 3.8 < at < 4.3])
+    assert ("一" in [w for at, w in said if 8.2 < at < 8.7]) and ("还有第二波" in [w for at, w in said if 3.8 < at < 4.3])
 
 
 def test_out_first_then_in(tracker):
@@ -150,7 +151,7 @@ def test_the_sea_of_fire_has_two_steps(tracker):
     assert steps["绿圈合拢就卸"][0] == pytest.approx(8.7, abs=0.1) and steps["绿圈合拢就卸"][-1] == pytest.approx(23.6, abs=0.1)
     assert steps["抬头荡丝 躲火"][0] == pytest.approx(23.6, abs=0.1) and steps["抬头荡丝 躲火"][-1] == pytest.approx(51.4, abs=0.15)
     assert [at for at, w in said if w == "抬头荡丝"] == [pytest.approx(23.6, abs=0.1)]
-    assert [at for at, w in said if w == "#beep" and at > 10] == [pytest.approx(22.6, abs=0.1)]
+    assert [(at, w) for at, w in said if at > 20 and w in "三二一"] == [(pytest.approx(23.6 - n, abs=0.1), w) for n, w in ((3, "三"), (2, "二"), (1, "一"))]
 
 
 def test_the_count_ends_at_the_hit_not_at_the_full_line(tracker):
@@ -158,7 +159,7 @@ def test_the_count_ends_at_the_hit_not_at_the_full_line(tracker):
     shown, said = play(tracker, "蛊虫破体", "卸势接住飞往地面的毒虫！", wind_up=20.0, burn=0.0, until=13.0)
     left = {round(age, 1): (call, n) for age, call, n in shown}
     assert left[5.0][1] == pytest.approx(6.3, abs=0.2) and left[11.0][1] == pytest.approx(0.3, abs=0.2)
-    assert [round(at) for at, what in said if what == "#beep"] == [10]
+    assert [(round(at), what) for at, what in said if what in "三二一"] == [(8, "三"), (9, "二"), (10, "一")]
     assert left[12.6][0] is None                 # over, although the line goes on
 
 
@@ -166,7 +167,7 @@ def test_three_sweeps_are_counted_one_by_one(tracker):
     shown, said = play(tracker, "怒流横扫", "该技能不可卸势，可以闪避和跳跃应对！", wind_up=4.8, burn=12.0, runs=11.0, until=18.0)
     calls = list(dict.fromkeys(call for _, call, _ in shown if call))
     assert calls[-3:] == ["跳水柱 共三次", "跳第二次", "跳第三次"]
-    assert [round(at - 4.8, 1) for at, what in said if what == "#beep"] == pytest.approx([2.8, 5.8, 9.4], abs=0.2)
+    assert [round(at - 4.8, 1) for at, what in said if what == "一" and at > 5] == pytest.approx([2.8, 5.8, 9.4], abs=0.2)
     assert {call for age, call, _ in shown if 15.8 < age < 16.6} <= {"跳第三次", None}      # not back to the first
 
 
@@ -322,6 +323,9 @@ def reading(t, **parts):
     return HudReading(t, **parts)
 
 
+FULL = BossReading(0.9, 0.9, False)
+
+
 def raid(health=1.0, marked=(), me_role="healer"):
     from wwmhud.vision.party import MemberReading
 
@@ -451,7 +455,7 @@ def test_a_mark_on_somebody_else_waits_for_the_end_of_a_reaction(tracker):
         if fresh is not None:
             tracker.set_text(fresh, "童儿追", "躲避布娃娃！还童曲可吸引布娃娃！", 1.0, t)
         said += [(round(age, 1), w) for _, w in tracker.take_sounds()]
-    assert [w for _, w in said] == ["躲娃娃", "#beep", "2号点名"] and said[-1][0] > 2.9
+    assert [w for _, w in said] == ["躲娃娃", "一", "2号点名"] and said[-1][0] > 2.9
 
 
 def test_a_healer_gets_his_own_part_of_a_task():
@@ -620,13 +624,98 @@ def test_words_nobody_knows_need_a_boss_or_a_group(tracker):
     assert scene.alert.call == "准备三段跳" and "准备跳" in said
 
 
+def test_the_games_own_words_are_left_alone_until_something_better_is_known(tracker):
+    def look(age, colour="red"):
+        from wwmhud.vision.prompt import PromptReading
+
+        letters = np.zeros((70, 940, 3), np.uint8)
+        letters[20:50, 200:700:7] = 255
+        t = 100 + age
+        banner = tracker.update(reading(t, prompt=PromptReading(colour, min(1, age / 5), False, letters, letters), prompt_read=True, boss=FULL, boss_read=True))
+        return banner, tracker.scene(t)
+
+    banner, scene = look(0.0)
+    for age in (0.1, 0.2, 0.3):
+        _, scene = look(age)
+        assert scene.alert is None and scene.words is not None      # not read yet: the game's words say more than 卸势 would
+    tracker.set_text(banner, "", "去头顶点数对应区域卸势首领攻击", 1.0, 100.3)
+    _, scene = look(0.4)
+    assert scene.alert.call == "去头顶点数的地 卸" and scene.words.spare and scene.words.line == 15
+
+
+def test_the_dice_over_the_bosss_head_stay_in_sight_to_the_last_of_three_hits(tracker):
+    from wwmhud.vision.prompt import PromptReading
+
+    letters = np.zeros((70, 940, 3), np.uint8)
+    letters[20:50, 200:700:7] = 255
+    flags = {}
+    for i in range(150):
+        age = i / 10
+        prompt = PromptReading("red", min(1.0, age / 9.3), age >= 9.3, letters, letters) if age < 9.6 else None
+        banner = tracker.update(reading(100 + age, prompt=prompt, prompt_read=True, boss=FULL, boss_read=True))
+        if banner is not None:
+            tracker.set_text(banner, "三军落帅", "去点数对应区域卸势首领攻击", 1.0, 100 + age)
+        alert = tracker.scene(100 + age).alert
+        if alert is not None:
+            flags.setdefault(alert.call, set()).add(alert.look)
+            words = tracker.scene(100 + age).words
+            assert words is None or not words.spare  # whatever else is called out meanwhile
+    assert flags == {"连卸三次": {True}, "看下一个点数 再卸": {True}, "最后一下 看点数卸": {True}}
+    assert BOOK.explain("一骰定音", "去首领点数对应区域卸势首领攻击", 1.0).look
+    assert not BOOK.explain("财运亨通", "去头顶点数对应区域卸势首领攻击", 1.0).look      # over the player's own head
+
+
+def test_a_prompt_of_an_unknown_boss_is_not_covered(tracker):
+    from wwmhud.vision.prompt import PromptReading
+
+    letters = np.zeros((70, 940, 3), np.uint8)
+    letters[20:50, 200:700:7] = 255
+    seen = {}
+    for i in range(20):
+        t = 100 + i / 10
+        banner = tracker.update(reading(t, prompt=PromptReading("gold", i / 50, False, letters, letters), prompt_read=True, boss=FULL, boss_read=True))
+        if banner is not None:
+            first = banner
+        if i == 1:
+            tracker.set_text(first, "某招", "小心首领横扫，及时卸势！", 0.98, t)
+        scene = tracker.scene(t)
+        seen[i] = scene.alert.call if scene.alert else None, scene.words.spare
+    assert seen[2] == ("卸势", False) == seen[19]     # at once, because no better reading can make it a known one
+
+
+def test_words_that_cannot_be_read_get_a_hint_beside_them(tracker):
+    from wwmhud.vision.prompt import PromptReading
+
+    letters = np.zeros((70, 940, 3), np.uint8)
+    letters[20:50, 200:700:7] = 255
+    calls = []
+    for i in range(12):
+        t = 100 + i / 10
+        tracker.update(reading(t, prompt=PromptReading("red", i / 40, False, letters, letters), prompt_read=True, boss=FULL, boss_read=True))
+        scene = tracker.scene(t)
+        calls.append((scene.alert.call if scene.alert else None, scene.words.spare))
+    assert calls[3][0] is None and calls[8] == ("卸势", False)
+
+
+def test_a_running_call_does_not_step_aside_while_the_next_words_are_read(tracker):
+    from wwmhud.timers import Banner
+
+    play(tracker, "天罗", "注意躲避！", 6.7, 0.5, until=7.6)           # out first; the second ring follows
+    t = 107.6
+    assert tracker.follow is not None and tracker.scene(t).words is None
+    blank = np.zeros((18, 235), np.float32)
+    tracker.banners.current = Banner(99, "gold", t, blank, blank, blank, last_seen=t + 0.2)
+    assert tracker.scene(t + 0.2).alert.call == tracker.follow.stage.call and tracker.scene(t + 0.2).words.spare
+    assert not tracker.scene(t + 0.7).words.spare     # still nothing: the player has to read them himself
+
+
 def test_a_known_prompt_alone_is_a_fight(tracker):
     """Climbing a wall with a bomb in hand the game hides the skills, the party and the red of the boss bar."""
     see(tracker, 3, 100, party=[1.0] * 5)
     scene, _ = see(tracker, 8, 103, skills=False, boss=None)
     assert not scene.visible
     scene, said = see(tracker, 4.4, 111, skills=False, boss=None, banner=("缘壁牵钩", "进圈卸势，持续拉扯舌头使其坠落！"))
-    assert scene.visible and scene.alert.call.startswith("两人卸势") and said == ["卸红圈，扔炸弹", "#beep"]
+    assert scene.visible and scene.alert.call.startswith("两人卸势") and said == ["卸红圈，扔炸弹", "三", "二", "一"]
 
 
 # ---- other weapons than fan and umbrella ---------------------------------------------------------
@@ -952,3 +1041,196 @@ def test_scenery_is_not_learned_as_a_buff(tmp_path):
     shutil.copy(tmp_path / "icons" / "new2.png", tmp_path / "icons" / "new7.png")
     (tmp_path / "learned.json").write_text(json.dumps({"icons": {"new7": {"name": "", "length": None}}}), encoding="utf-8")
     assert not [i for i in Tracker(assets, tmp_path).icon_ids if i.startswith("new")]                 # nor what older versions stored
+
+
+# ---- dice, bombs and markers in the scene --------------------------------------------------------
+
+def thrown(tracker, title, text, wind_up, row, until, burn=0.4, fps=15):
+    """A prompt that asks for dice. `row(age)` is what stands over a head then: a tuple, a list of Dice, or None."""
+    from wwmhud.vision.field import Dice
+    from wwmhud.vision.prompt import PromptReading
+
+    letters, calls, said, wanted = np.zeros((70, 940, 3), np.uint8), [], [], []
+    letters[20:50, 200:700:7] = 255
+    for i in range(int(until * fps)):
+        age, t = i / fps, 100 + i / fps
+        prompt = PromptReading("red", min(1.0, age / wind_up), age >= wind_up, letters, letters) if age < wind_up + burn else None
+        seen = row(age)
+        dice = seen if isinstance(seen, list) else [Dice(seen, "", 44)] if seen else []
+        look = tracker.looking(t)
+        wanted.append((age, look))
+        banner = tracker.update(reading(t, prompt=prompt, prompt_read=True, boss=FULL, boss_read=True, dice=dice if look == "dice" and i % 2 else None))
+        if banner is not None:
+            tracker.set_text(banner, title, text, 1.0, t)
+        said += [w for _, w in tracker.take_sounds()]
+        scene = tracker.scene(t)
+        if scene.alert is not None:
+            shown = " | ".join([scene.alert.call, *scene.side])
+            if not calls or calls[-1][1] != shown:
+                calls.append((round(age, 1), shown))
+    return calls, said, wanted
+
+
+THREE = "三军落帅", "去点数对应区域卸势首领攻击", 9.3
+
+
+def test_the_ground_to_go_to_is_called_by_its_number(tracker):
+    calls, said, wanted = thrown(tracker, *THREE, lambda age: (4, 2, 1) if age < 2.7 else (1, 2, 1), 16.0)
+    assert [c for _, c in calls] == ["连卸三次", "去 1 号地「壹」卸 | 后两下依次去 2「贰」 → 1「壹」", "去 2 号地「贰」卸 | 最后一下去 1 号地「壹」", "去 1 号地「壹」卸"]
+    assert 3.0 < calls[1][0] < 4.0                   # the first throw never counts: it is always followed by another one
+    assert said == ["连卸三次", "一号地", "#tick", "#tick", "#beep", "二号地", "#beep", "一号地", "#beep"]
+    looked = [age for age, what in wanted if what == "dice"]
+    assert looked[0] < 0.3 and looked[-1] == pytest.approx(8.7, abs=0.2)        # and not a moment longer than needed
+
+
+def test_twice_the_same_ground_is_said_so(tracker):
+    calls, said, _ = thrown(tracker, *THREE, lambda age: (5, 2, 2), 16.0)
+    assert [c for _, c in calls][-3:] == ["去 5 号地「伍」卸 | 后两下都在 2 号地「贰」", "去 2 号地「贰」卸 | 最后一下还在 2 号地「贰」", "留在 2 号地「贰」再卸"] and "原地再卸" in said
+
+
+def test_a_die_nobody_can_read_stays_open(tracker):
+    calls, said, _ = thrown(tracker, *THREE, lambda age: (0, 2, 1), 8.6)
+    assert [c for _, c in calls] == ["连卸三次", "连卸三次 | 后两下依次去 2「贰」 → 1「壹」"] and not any("号地" in w for w in said)
+
+
+def test_dice_that_flicker_are_never_shown(tracker):
+    flicker = lambda age: tuple(1 + int(age * 7.5 + k) % 6 for k in range(3)) if int(age * 7.5) % 4 else None     # noqa: E731
+    calls, said, _ = thrown(tracker, *THREE, flicker, 16.0)
+    assert not [c for _, c in calls if "号地" in c] and not [w for w in said if "号地" in w]
+
+
+def test_only_the_players_own_dice_send_him_somewhere(tracker):
+    from wwmhud.vision.field import Dice
+
+    line = "财神点名", "被点名游侠去点数对应区域卸势首领攻击", 8.9
+    calls, said, _ = thrown(tracker, *line, lambda age: [Dice((6, 2, 5), "other", 52)], 17.0)
+    assert calls[0][1] == "有骰子的 连卸三次" and not any("号地" in c for _, c in calls)
+    tracker.__init__(Path(__file__).resolve().parent.parent / "assets")
+    calls, said, _ = thrown(tracker, *line, lambda age: [Dice((6, 2, 5), "other", 52), Dice((2, 4, 5), "me", 46)], 17.0)
+    assert [c for _, c in calls] == ["有骰子的 连卸三次", "去 2 号地「贰」卸 | 后两下依次去 4「肆」 → 5「伍」", "去 4 号地「肆」卸 | 最后一下去 5 号地「伍」", "去 5 号地「伍」卸"]
+
+
+def test_nothing_is_looked_for_without_a_prompt_that_needs_it(tracker):
+    assert tracker.looking(100.0) == ""
+    play(tracker, "天罗", "注意躲避！", 6.8, 1.5, until=3.0)
+    assert tracker.banners.current is not None and tracker.looking(103.0) == ""
+
+
+def delivery(tracker, bombs=16.0, cast=None, again=None, dew=4.0, role="healer", hand="skills_fan_ready", more=lambda age: [], until=22.0):
+    """The delivery with its bombs, which go off at `bombs`. The player casts the circle at `cast` and presses again at
+    `again`; without dew the second press never lights up."""
+    import math
+    from dataclasses import replace
+
+    import cv2
+
+    from wwmhud.reader import HudReader
+    from wwmhud.vision.digits import Number
+    from wwmhud.vision.prompt import PromptReading
+    from wwmhud.vision.slots import SlotReading
+
+    root = Path(__file__).resolve().parent.parent
+    skills = HudReader(root / "assets").slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{hand}.png")))
+    letters, calls, said, wanted = np.zeros((70, 940, 3), np.uint8), [], [], set()
+    letters[20:50, 200:700:7] = 255
+    usual, red, picture = np.eye(400)[0], np.eye(400)[1], np.zeros((120, 120, 3), np.uint8)
+    for i in range(int(until * 15)):
+        age, t = i / 15, 100 + i / 15
+        since = age - cast if cast is not None else -1
+        if since < 0 or since > 20:
+            q = SlotReading("ready", None, usual, picture)
+        elif 0.3 < since < 3.2 and dew >= 3 and (again is None or age < again):
+            q = SlotReading("ready", None, red, picture)
+        else:
+            q = SlotReading("cooldown", Number(math.floor(19.99 - since), False))
+        slots = {**skills.slots, "Q": q} if hand.startswith("skills_fan") else skills.slots
+        look = tracker.looking(t)
+        wanted.add(look)
+        left = bombs - age
+        beads = ([math.ceil(left)] * 2 if 0 < left < 12 else []) + more(age)
+        reads = {"party": raid(me_role=role)} if i % 2 else {"boss": FULL, "boss_read": True}
+        banner = tracker.update(reading(t, skills=replace(skills, slots=slots, dew=dew), prompt=PromptReading("gold", age / 65, False, letters, letters), prompt_read=True,
+                                        beads=beads if look == "beads" and i % 3 == 0 else None, **reads))
+        if banner is not None:
+            tracker.set_text(banner, "通货·金丝", "投币备货，转镜送货！", 1.0, t)
+        said += [w for _, w in tracker.take_sounds()]
+        alert = tracker.scene(t).alert
+        if alert is not None and (not calls or calls[-1][1] != alert.call):
+            calls.append((round(age, 1), alert.call))
+    return calls, [w for w in said if w not in ("送货，搬炸弹", "补伞")], wanted
+
+
+def test_a_healer_is_led_through_the_bombs(tracker):
+    calls, said, _ = delivery(tracker, cast=14.2, again=16.6)
+    assert [c for _, c in calls] == ["送货 搬炸弹", "算珠 留着奶圈", "放奶圈 扇Q", "等炸完 再按", "再按扇Q", "送货 搬炸弹"]
+    when = dict((c, at) for at, c in calls)
+    assert when["算珠 留着奶圈"] < 7 and when["放奶圈 扇Q"] == pytest.approx(13.8, abs=0.5) and when["再按扇Q"] == pytest.approx(16.0, abs=0.5)
+    assert said == ["留奶圈", "放奶圈", "再按一次"]
+
+
+def test_without_dew_there_is_no_second_press(tracker):
+    calls, said, _ = delivery(tracker, cast=14.2, dew=1.0)
+    assert [c for _, c in calls] == ["送货 搬炸弹", "算珠 留着奶圈", "放奶圈 扇Q", "等炸完 抬血", "马上抬血", "送货 搬炸弹"]
+    assert said == ["留奶圈", "放奶圈", "抬血"]
+
+
+def test_a_second_press_wasted_before_the_bombs_is_followed_by_a_call_to_heal(tracker):
+    calls, said, _ = delivery(tracker, cast=14.2, again=15.0)
+    assert [c for _, c in calls][-3:] == ["等炸完 抬血", "马上抬血", "送货 搬炸弹"] and said[-1] == "抬血"
+
+
+@pytest.mark.parametrize("dew,last", [(4.0, ["再按扇Q", "再按一次"]), (1.8, ["马上抬血", "抬血"])])
+def test_a_circle_cast_in_the_last_moment_is_not_guessed_about(tracker, dew, last):
+    """The second press lights up half a second after the first, and by then the bombs have gone off."""
+    calls, said, _ = delivery(tracker, cast=15.9, dew=dew)
+    assert calls[-2][1] == last[0] and said == ["留奶圈", "放奶圈", last[1]]
+
+
+def test_a_healer_who_never_casts_is_told_to_heal(tracker):
+    calls, said, _ = delivery(tracker)
+    assert [c for _, c in calls][-3:] == ["放奶圈 扇Q", "马上抬血", "送货 搬炸弹"] and said == ["留奶圈", "放奶圈", "抬血"]
+
+
+@pytest.mark.parametrize("hand", ["skills_fan_ready", "skills_sword_again"])
+def test_nobody_but_a_healer_pays_for_the_bombs(tracker, hand):
+    calls, said, wanted = delivery(tracker, role="damage", hand=hand)
+    assert [c for _, c in calls] == ["送货 搬炸弹"] and said == [] and wanted == {""}
+
+
+def test_other_numbers_during_the_delivery_say_nothing(tracker):
+    g = np.random.default_rng(3)
+    calls, said, wanted = delivery(tracker, bombs=99.0, more=lambda age: [int(g.integers(1, 14))] if g.random() < 0.06 else [])
+    assert [c for _, c in calls] == ["送货 搬炸弹"] and said == [] and "beads" in wanted
+
+
+def test_the_call_makes_room_once_for_a_marker_behind_it(tracker):
+    from wwmhud.vision.prompt import PromptReading
+
+    letters, spare = np.zeros((70, 940, 3), np.uint8), []
+    letters[20:50, 200:700:7] = 255
+    marked = lambda i: 30 <= i < 33 or 60 <= i < 70     # noqa: E731 - something flashes past; later one really stands there
+    for i in range(110):
+        t = 100 + i / 15
+        banner = tracker.update(reading(t, prompt=PromptReading("gold", i / 200, False, letters, letters), prompt_read=True, boss=FULL, boss_read=True, marked=marked(i)))
+        if banner is not None:
+            tracker.set_text(banner, "天罗", "注意躲避！", 1.0, t)
+        words = tracker.scene(t).words
+        spare.append(words.spare if words is not None else None)
+    assert all(spare[2:62]) and not any(spare[65:])  # it moves away once and does not come back
+
+
+# ---- three, two, one -----------------------------------------------------------------------------
+
+def test_the_last_three_seconds_of_a_known_attack_are_counted(tracker):
+    _, said = play(tracker, "天罗", "注意躲避！", 6.8, 1.5, until=6.8)
+    assert [(at, w) for at, w in said if w in "三二一"] == [(pytest.approx(6.8 - n, abs=0.15), w) for n, w in ((3, "三"), (2, "二"), (1, "一"))]
+
+
+def test_an_unknown_attack_only_beeps(tracker):
+    _, said = play(tracker, "某招", "小心首领横扫，及时卸势！", 6.8, 0.5, until=7.5)
+    assert [w for _, w in said] == ["卸势", "#beep"]
+
+
+def test_a_short_attack_is_not_counted_into_its_own_call(tracker):
+    _, said = play(tracker, "童儿追", "躲避布娃娃！还童曲可吸引布娃娃！", 2.95, 0.3, until=3.5)
+    assert [w for _, w in said] == ["躲娃娃", "一"]

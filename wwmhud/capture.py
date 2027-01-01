@@ -20,6 +20,8 @@ from .layout import REGIONS
 
 GAME_EXES = ("yysls.exe", "wwm.exe")
 INTERVAL_MS = 33
+# These are cut out of the pictures between those that carry the rest, so that no picture has to carry everything.
+LATER = {"buffs": 1, "party": 1, "meter": 1}
 Rect = tuple[int, int, int, int]            # left, top, width, height in screen pixels
 
 _user = ctypes.WinDLL("user32", use_last_error=True)
@@ -171,9 +173,9 @@ class Capture:
 
     A window that worked before is never given up: loading screens are black or freeze for many seconds."""
 
-    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print, field_every: Callable[[], int] = lambda: 0):
+    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print, paces: Callable[[], dict[str, int]] = lambda: {"skills": 1, "prompt": 1}):
         self.on_shot = on_shot
-        self.field_every = field_every       # in how many shots the scene itself is wanted once; 0 most of the time
+        self.paces = paces                   # in how many shots each part is wanted once, see Tracker.paces
         self.whole_screen = whole_screen
         self.log = log
         self.area: Rect | None = None        # the game picture on the screen
@@ -228,6 +230,11 @@ class Capture:
 
     def _tick(self) -> None:
         now = time.monotonic()
+        if not any(self.paces().values()):           # the player has closed everything: then nothing is captured either
+            if self._control is not None:
+                self._end_session()
+            self.mode = "idle"
+            return
         if self.whole_screen:
             index = monitor_of(client_rect(self._hwnd) or (0, 0, 10, 10)) if self._hwnd else 0
             self.area = monitors()[index]
@@ -332,12 +339,10 @@ class Capture:
             mx, my, _, _ = monitors()[monitor or 0]
             area = (x - mx, y - my, width, height)
         self._count += 1
-        wanted = {"skills", "prompt"} | ({"buffs", "party"} if self._count % 2 else {"boss"})
-        if self._count % 80 == 1:                    # the ranking changes slowly
-            wanted.add("meter")
-        every = self.field_every()
-        if every and self._count % every == 0:
-            wanted.add("field")
+        wanted = {name for name, every in self.paces().items() if every and (self._count - LATER.get(name, 0)) % every == 0}
+        if not wanted:
+            self.frames += 1
+            return
         shot = Shot(now, cut_regions(buffer, area, wanted))
         if any(int(r[::16, ::16].max()) > 24 for r in shot.regions.values()):
             self._last_bright = now

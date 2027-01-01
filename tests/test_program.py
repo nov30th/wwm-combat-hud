@@ -12,6 +12,8 @@ import cv2
 import numpy as np
 import pytest
 
+from wwmhud import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 
@@ -24,6 +26,7 @@ def program(tmp_path, monkeypatch):
 
     monkeypatch.setattr(module, "DATA", tmp_path)
     monkeypatch.setattr(module.Capture, "start", lambda self: None)
+    monkeypatch.setattr(module, "newest", lambda: None)                  # no test ever asks the network
     qt = QApplication.instance() or QApplication([])
     p = module.Program(qt, argparse.Namespace(screen=False, mute=True, always=True, seconds=0))
     yield p
@@ -301,6 +304,63 @@ def test_the_program_says_who_made_it_and_which_version_it_is(program):
         assert __author__ in text and __version__ in text, text
 
 
+@pytest.mark.parametrize("found,told", [("99.0.0", True), (__version__, False), ("0.0.9", False), (None, False)])
+def test_a_newer_version_is_told_once_and_a_click_opens_the_page(program, monkeypatch, found, told):
+    from wwmhud import app as module, update
+
+    messages, opened = [], []
+    monkeypatch.setattr(module, "newest", lambda: found)
+    monkeypatch.setattr(module.os, "startfile", opened.append)
+    monkeypatch.setattr(program.tray, "showMessage", lambda title, text, icon, ms: messages.append(title))
+    program._look_for_newer(waits=(0,))
+    for _ in range(3):
+        program._checked = 0.0                       # two seconds have gone by
+        program.tick()
+    assert messages == ([f"有新版 {found}"] if told else [])
+    assert program.newer_item.isVisible() == told and opened == []       # nothing opens by itself
+    program.tray.messageClicked.emit()
+    assert opened == ([update.PAGE] if told else [])
+    if told:
+        assert found in program.newer_item.text()
+        program.newer_item.trigger()
+        assert opened == [update.PAGE] * 2
+        program._save_moment()
+        program.tray.messageClicked.emit()           # a click on another message has nothing to do with it
+        assert opened == [update.PAGE] * 2
+
+
+def test_without_a_network_it_asks_again_later_and_bothers_nobody(program, monkeypatch):
+    from wwmhud import app as module
+
+    answers = [OSError("no network"), OSError("no network"), "99.0.0", "never asked for"]
+
+    def ask():
+        answer = answers.pop(0)
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(module, "newest", ask)
+    program._look_for_newer(waits=(0, 0, 0, 0))
+    assert program.newer == "99.0.0" and answers == ["never asked for"]
+
+
+def test_looking_for_a_newer_version_can_be_switched_off(program, tmp_path, monkeypatch):
+    from wwmhud import app as module
+
+    asked = []
+    monkeypatch.setattr(module, "newest", lambda: asked.append(1))
+    item = next(a for a in program.menu.actions() if a.text() == "启动时查有没有新版")
+    assert item.isChecked()
+    item.trigger()
+    program._look_for_newer(waits=(0, 0))
+    item.trigger()
+    program._closing.set()                           # nor is anything asked once the program is closed
+    program._look_for_newer(waits=(0, 0))
+    item.trigger()
+    assert asked == [] and json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["updates"] is False
+
+
 def test_the_countdown_can_be_switched_off(program):
     said = []
     program.voice.say, program._in_view = said.append, True
@@ -309,6 +369,83 @@ def test_the_countdown_can_be_switched_off(program):
         program._set_countdown(on)
         program._speak(["三", "二", "一", "#tick", "#beep"])
         assert said == expected
+
+
+def test_what_is_closed_is_neither_shown_nor_read_nor_heard(program, tmp_path):
+    from wwmhud.capture import Shot
+
+    menu = {a.text().split("（")[0]: a for a in program.menu.actions()}
+    areas = {"strip": menu["技能区"], "alert": menu["Boss 提示区"], "next": menu["后续技能区"]}
+    assert all(a.isChecked() for a in areas.values())
+    program.capture.area, program.capture.mode = (0, 0, 3840, 2160), "window"
+    regions, said, count = shots(), [], [0]
+    program.voice.say, program._in_view = said.append, True
+
+    def play(pictures=24):
+        """As the capture does it: only what is wanted is cut out."""
+        said.clear()
+        read = set()
+        for _ in range(pictures):
+            count[0] += 1
+            cut = {n: regions[n] for n, every in program.capture.paces().items() if every and n in regions and count[0] % every == 0}
+            read |= set(cut)
+            if cut:
+                program.engine.submit(Shot(time.monotonic(), cut))
+            time.sleep(0.04)
+            program.tick()
+        return read, {n for n, p in program.panels.items() if p.isVisible()}
+
+    play(20)
+    read, seen = play()
+    assert read == set(regions) and {"strip", "alert"} <= seen
+    areas["alert"].trigger()
+    read, seen = play()
+    assert "alert" not in seen and "strip" in seen and not said and "prompt" in read               # the next attack is still wanted
+    areas["next"].trigger()
+    read, seen = play()
+    assert "prompt" not in read and "skills" in read and "strip" in seen and not said
+    assert program.engine.tracker.banners.current is None and not {"prompt", "field"} & set(program.engine.newest)
+    areas["strip"].trigger()
+    program._set_party("off")
+    assert not any(program.engine.paces.values()) and play() == (set(), set())
+    assert program.engine.tracker.members == []
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["hidden"] == ["alert", "next", "strip"]
+    target = program.engine.save_moment(tmp_path / "captures")        # an old picture would only mislead
+    for _ in range(60):
+        if (target / "understood.txt").exists():
+            break
+        time.sleep(0.05)
+    assert not list(target.glob("now_*.png"))
+    areas["alert"].trigger()
+    play(8)
+    read, seen = play()
+    assert {"prompt", "boss", "party", "skills"} <= read and seen == {"alert"} and program.panels["alert"].scene.alert is not None
+
+
+def test_what_was_closed_the_last_time_is_not_read_from_the_start(tmp_path, monkeypatch, program):
+    from wwmhud import app as module
+
+    monkeypatch.setattr(module, "DATA", tmp_path / "again")
+    (tmp_path / "again").mkdir()
+    (tmp_path / "again" / "settings.json").write_text(json.dumps({"hidden": ["alert", "next"], "party": "off"}), encoding="utf-8")
+    again = module.Program(program.app, argparse.Namespace(screen=False, mute=True, always=True, seconds=0))
+    paces = again.capture.paces()
+    again.close()
+    assert again.engine.tracker.open == {"strip"} and paces["skills"] == 1 and not any(paces[n] for n in ("prompt", "meter", "field"))
+
+
+def test_the_scene_itself_is_read_when_something_has_to_be_found_there(program, monkeypatch):
+    from wwmhud.capture import Shot
+
+    assert program.capture.paces()["field"] == 0
+    monkeypatch.setattr(program.engine.tracker, "looking", lambda t: "dice")
+    program.engine.submit(Shot(time.monotonic(), {"skills": shots()["skills"]}))
+    for _ in range(100):
+        if program.engine.look:
+            break
+        time.sleep(0.02)
+    time.sleep(0.05)
+    assert program.engine.look == "dice" and program.capture.paces()["field"] == 2
 
 
 def test_whose_health_is_shown_is_chosen_in_the_menu(program, tmp_path):

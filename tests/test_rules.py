@@ -1125,10 +1125,11 @@ BOMBS = 33.0                                         # so long after the prompt,
 
 
 def delivery(tracker, cast=None, again=None, dew=4.0, role="healer", hand="skills_fan_ready", red=lambda age: True, more=lambda age: [], since_when=0.0, until=38.0, before=None,
-             seen=lambda age: True, boss=lambda age: True, down=lambda age: False, wipe=lambda age: False, route=("通货·金丝", "投币备货，转镜送货！", 65.0, BOMBS)):
+             seen=lambda age: True, boss=lambda age: True, down=lambda age: False, wipe=lambda age: False, route=("通货·金丝", "投币备货，转镜送货！", 65.0, BOMBS), areas=None):
     """The delivery with its bombs. The player casts the circle at `cast` and presses again at `again`; without dew the second
     press never lights up. `red`: when he has the number on the bombs in sight, `since_when`: the prompt was not seen earlier,
-    `seen`: when it is in sight at all, `boss`: when there is a boss bar, `down`: when he lies on the ground, `wipe`: when all ten do."""
+    `seen`: when it is in sight at all, `boss`: when there is a boss bar, `down`: when he lies on the ground, `wipe`: when all ten do.
+    `areas`: only these are open, and the skills are read as seldom as that allows."""
     import math
     from dataclasses import replace
 
@@ -1145,6 +1146,8 @@ def delivery(tracker, cast=None, again=None, dew=4.0, role="healer", hand="skill
     letters[20:50, 200:700:7] = 255
     title, text, whole, bombs = route
     usual, lit, picture = np.eye(400)[0], np.eye(400)[1], np.zeros((120, 120, 3), np.uint8)
+    if areas is not None:
+        tracker.watch(areas)
     for i in range(int((since_when - 1) * 15), int(until * 15)):
         age, t = i / 15, 100 + i / 15
         held = read["skills_umbrella_q28" if before is not None and age < before else hand]
@@ -1161,7 +1164,8 @@ def delivery(tracker, cast=None, again=None, dew=4.0, role="healer", hand="skill
         left = bombs - age
         beads = ([math.ceil(left)] * 2 if 0 < left < 12 and red(age) else []) + more(age)
         reads = {"party": [replace(m, down=True, health=0.0) if wipe(age) or m.me and down(age) else m for m in raid(me_role=role)]} if i % 2 else {"boss": FULL if boss(age) else None, "boss_read": True}
-        banner = tracker.update(reading(t, skills=replace(held, slots=slots, dew=dew), prompt=PromptReading("gold", line_of(age, whole), False, letters, letters) if age >= since_when and seen(age) else None, prompt_read=True,
+        due = areas is None or 2 * i % tracker.paces(look)["skills"] < 2       # two pictures in every step
+        banner = tracker.update(reading(t, skills=replace(held, slots=slots, dew=dew) if due else None, prompt=PromptReading("gold", line_of(age, whole), False, letters, letters) if age >= since_when and seen(age) else None, prompt_read=True,
                                         beads=beads if look == "beads" and i % 3 == 0 else None, **reads))
         if banner is not None:
             tracker.set_text(banner, title, text, 1.0, t)
@@ -1180,6 +1184,62 @@ def test_a_healer_is_led_through_the_bombs(tracker):
     calls, said, _ = delivery(tracker, cast=30.9, again=33.6)
     assert calls[1:] == [(near(-10), "算珠 留着奶圈"), (near(-2.5), "放奶圈 扇Q"), (near(-2.1), "等炸完 再按"), (near(0), "再按扇Q"), (near(0.6), "送货 搬炸弹")]
     assert said == [(near(-21), "先留奶圈"), (near(-2.5), "放奶圈"), (near(-1), "一"), (near(0), "再按一次")]
+
+
+@pytest.mark.parametrize("cast", [30.9, 32.3, 32.6, 32.8])
+def test_with_the_skills_closed_the_bombs_sound_the_same(tracker, cast):
+    """Then the skills are read five times a second only, except around the moment when the second press lights up."""
+    said = {}
+    for areas in (None, {"alert"}):
+        tracker.__init__(Path(__file__).resolve().parent.parent / "assets")
+        said[areas is None] = delivery(tracker, cast=cast, again=33.9, areas=areas)[1]
+    assert [w for _, w in said[True]] == [w for _, w in said[False]] and "再按一次" in [w for _, w in said[False]]
+    assert all(b == pytest.approx(a, abs=0.25) for (a, _), (b, _) in zip(said[True], said[False]))
+
+
+@pytest.mark.parametrize("areas,expected", [
+    ({"strip", "alert", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2}),
+    ({"alert", "party", "next"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2}),
+    ({"strip", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 3, "boss": 2, "party": 2, "meter": 80, "field": 0}),
+    ({"strip", "alert", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2}),
+    ({"alert"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2}),
+    ({"strip"}, {"skills": 1, "buffs": 2, "prompt": 0, "boss": 6, "party": 10, "meter": 0, "field": 0}),
+    ({"next"}, {"skills": 6, "buffs": 0, "prompt": 3, "boss": 2, "party": 10, "meter": 0, "field": 0}),
+    ({"party"}, {"skills": 6, "buffs": 0, "prompt": 0, "boss": 6, "party": 2, "meter": 80, "field": 0}),
+    (set(), dict.fromkeys(("skills", "buffs", "prompt", "boss", "party", "meter", "field"), 0)),
+])
+def test_how_often_each_part_is_read(tracker, areas, expected):
+    fight(tracker, [], 2)                                                # a healer with the fan in hand
+    assert tracker._healer
+    tracker.watch(areas)
+    assert tracker.paces("dice") == expected
+
+
+def test_with_only_the_skills_open_the_party_is_still_looked_at(tracker):
+    """Whatever it says about the player's role: a badge misread once must not end that."""
+    tracker.watch({"strip"})
+    _, scenes = fight(tracker, [], 6, others=lambda age: 0.4, role="damage")
+    assert not tracker._healer and tracker.paces()["party"] == 10
+    _, scenes = fight(tracker, [], 10, others=lambda age: 0.4 if age < 5 else 1.0)
+    assert tracker._healer and circle(at_age(scenes, 4)).good and not circle(at_age(scenes, 9)).good
+
+
+def test_what_is_closed_says_nothing_and_what_is_opened_again_catches_up(tracker):
+    """Without the umbrella for so long that the reminder is due while nobody can hear it."""
+    def play(seconds, start):
+        said = []
+        for i in range(int(seconds * 15)):
+            t = start + i / 15
+            tracker.hud_seen = tracker.buffs_seen_at = t
+            tracker.update(reading(t, party=raid()) if i % 2 else reading(t, boss=BossReading(0.5, 0.9, False), boss_read=True))
+            said += [w for _, w in tracker.take_sounds()]
+        return said
+
+    fight(tracker, [], 2)
+    tracker.watch({"strip", "party", "next"})
+    assert play(15, 110) == []
+    tracker.watch({"strip", "alert", "party", "next"})
+    assert play(12, 125) == ["补伞"] and play(10, 137) == []
 
 
 def test_who_has_no_circle_left_is_warned_three_seconds_before(tracker):
@@ -1334,11 +1394,13 @@ def test_a_short_attack_is_not_counted_into_its_own_call(tracker):
 # ---- what comes next -----------------------------------------------------------------------------
 
 MONEY, FAN, CHARGES = ("千金散尽", "引金光入镜，卸势钱雨！", 6.8), ("算无遗策", "避开扇形，再躲铜镜前后！", 3.9), ("无处可逃", "每段冲刺至少需要借助缠丝拦截一次！", 16.0)
+RINGS = ("算无遗策", "跳过扩散环，留意铜镜！", 3.8)
 
 
-def fight(tracker, prompts, until, others=lambda age: 1.0, cast=None, role="healer", hand="skills_fan_ready", boss=lambda age: 0.9, down=lambda age: False):
+def fight(tracker, prompts, until, others=lambda age: 1.0, cast=None, role="healer", hand="skills_fan_ready", boss=lambda age: 0.9, down=lambda age: False, tired=lambda age: False):
     """A stretch of a fight. `prompts`: (when, title, words, how long the line takes); `others`: the health of everybody but the
-    player; `cast`: when he uses the healing circle. Returns what was said and the scene twice a second."""
+    player; `cast`: when he uses the healing circle; `boss`: his health, None while his bar is away. Returns what was said and
+    the scene twice a second."""
     import math
     from dataclasses import replace
 
@@ -1363,7 +1425,7 @@ def fight(tracker, prompts, until, others=lambda age: 1.0, cast=None, role="heal
             letters[20:50, 200 + 40 * prompts.index(now) : 700 : 7 + prompts.index(now)] = 255
             line = PromptReading("gold", min(1.0, line_of(age - now[0], now[3])), age - now[0] >= now[3], letters, letters)
         party = [replace(m, health=1.0 if m.me else others(age), down=down(age)) for m in raid(me_role=role)]
-        parts = {"party": party} if i % 2 else {"boss": BossReading(boss(age), 0.9, False), "boss_read": True}
+        parts = {"party": party} if i % 2 else {"boss": BossReading(boss(age), 0.0 if tired(age) else 0.9, tired(age)) if boss(age) is not None else None, "boss_read": True}
         banner = tracker.update(reading(t, skills=replace(held, slots={**held.slots, "Q": q} if hand == "skills_fan_ready" else held.slots, dew=5.0), prompt=line, prompt_read=True, **parts))
         if banner is not None:
             tracker.set_text(banner, now[1], now[2], 1.0, t)
@@ -1381,13 +1443,40 @@ def circle(scene):
     return next(c for c in scene.cells if c.group == "hand0" and c.key == "Q")
 
 
+def soonest(tracker, name):
+    """The shortest time from this attack to the next one in the order that is shipped; it changes with every fight that is measured."""
+    step = next(s for script in tracker.course.known for s in script if s.name == name)
+    return step.ways[0].after[0]
+
+
 def test_the_attacks_after_this_one_are_shown(tracker):
     _, scenes = fight(tracker, [(1, *MONEY)], 60)
     assert not at_age(scenes, 0.6).coming
     assert [c.name for c in at_age(scenes, 3).coming] == ["躲扇形", "送货 搬炸弹", "滚金球"]
-    assert at_age(scenes, 13).coming[0].left == pytest.approx(10.2, abs=0.6)
+    assert at_age(scenes, 13).coming[0].left == pytest.approx(soonest(tracker, "躲铜镜后") - 12, abs=0.6)
     assert at_age(scenes, 26).coming[0].left == 0                        # late: any moment
     assert not at_age(scenes, 50).coming                                 # it never came, so nobody knows where the fight is
+
+
+def test_half_a_minute_at_the_drum_does_not_end_a_fight(tracker):
+    """Who beats it sees neither a prompt nor the boss's bar."""
+    prompts = [(1, "", "躲避布娃娃！还童曲可吸引布娃娃！", 5), (16, "", "奏响还童曲，变身孩童敲击大鼓！", 6)]
+    _, scenes = fight(tracker, prompts, 74, boss=lambda age: 0.8 if age < 23 else None)
+    assert at_age(scenes, 24).coming and [c.name for c in at_age(scenes, 53).coming] == [c.name for c in at_age(scenes, 24).coming]
+    assert not at_age(scenes, 72).coming
+
+
+def test_the_next_attack_waits_as_long_as_the_group_is_at_its_task(tracker):
+    _, scenes = fight(tracker, [(1, "", "投币备货，转镜送货！", 70)], 84)
+    waits = at_age(scenes, 55).coming[0], at_age(scenes, 69).coming[0], at_age(scenes, 79).coming[0]
+    assert [c.name for c in waits] == ["滚金球"] * 3
+    assert waits[0].left == waits[1].left > 5 and waits[2].left == pytest.approx(waits[1].left - 7, abs=1)
+
+
+@pytest.mark.parametrize("breaks,expected", [(True, "躲扇形"), (False, None)])
+def test_an_attack_may_come_later_by_as_much_as_the_boss_was_out_of_breath(tracker, breaks, expected):
+    _, scenes = fight(tracker, [(1, *MONEY)], 46, tired=lambda age: breaks and 10 < age < 22)
+    assert next((c.name for c in at_age(scenes, 44).coming), None) == expected
 
 
 def twice_hurt(age):
@@ -1486,7 +1575,7 @@ def test_the_first_attack_at_full_health_is_a_new_fight(tracker):
     _, scenes = fight(tracker, [(1, *MONEY), (23.5, *FAN), (50, *MONEY)], 54, boss=lambda age: 0.9 if age < 30 else 1.0)
     assert at_age(scenes, 29).coming[0].name == "送货 搬炸弹"
     assert not at_age(scenes, 40).coming                                 # he has all his health back, so that fight is over
-    assert at_age(scenes, 53).coming[0].name == "躲扇形" and at_age(scenes, 53).coming[0].left == pytest.approx(19, abs=0.6)
+    assert at_age(scenes, 53).coming[0].name == "躲扇形" and at_age(scenes, 53).coming[0].left == pytest.approx(soonest(tracker, "躲铜镜后") - 3, abs=0.6)
 
 
 def test_a_glance_at_another_window_does_not_lose_the_place(tracker):
@@ -1499,8 +1588,13 @@ def test_a_glance_at_another_window_does_not_lose_the_place(tracker):
 
 
 def test_joined_in_the_middle_nothing_is_claimed(tracker):
-    _, scenes = fight(tracker, [(1, *MONEY)], 8, boss=lambda age: 0.4)    # he does this twice, and it may be either of them
+    _, scenes = fight(tracker, [(1, *RINGS)], 8, boss=lambda age: 0.39)   # he does this twice, and with that much health it may be either of them
     assert not any(s.coming for s in scenes.values())
+
+
+def test_joined_in_the_middle_his_health_can_say_where_the_fight_is(tracker):
+    _, scenes = fight(tracker, [(1, *MONEY)], 8, boss=lambda age: 0.5)    # twice as well, but the first time he has nearly all of it
+    assert [(c.name, c.instead) for c in at_age(scenes, 5).coming][:2] == [("钻镜子", False), ("跳两次", False)]
 
 
 def test_three_charges_hurt_even_when_they_are_blocked(tracker):

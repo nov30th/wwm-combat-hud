@@ -16,10 +16,10 @@ from ..tracker import Scene
 from . import paint
 
 PANELS: dict[str, tuple[tuple[int, int, int, int], Callable[[QPainter, Scene], None], str]] = {
-    "strip": (paint.STRIP, paint.strip, "技能和 buff"),
-    "alert": (paint.ALERT, paint.alert, "Boss 提示"),
-    "party": (paint.PARTY, paint.party, "队伍"),
-    "next": (paint.NEXT, paint.coming, "下一招"),
+    "strip": (paint.STRIP, paint.strip, "技能区"),
+    "alert": (paint.ALERT, paint.alert, "Boss 提示区"),
+    "party": (paint.PARTY, paint.party, "小队血量"),
+    "next": (paint.NEXT, paint.coming, "后续技能区"),
 }
 
 

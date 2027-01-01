@@ -1,4 +1,4 @@
-"""Drawing the three panels. Everything is in 4K reference pixels; the window scales the painter.
+"""Drawing the four panels. Everything is in 4K reference pixels; the window scales the painter.
 
 One rule everywhere: bright means it can be pressed. Red is only used for danger.
 """
@@ -470,10 +470,12 @@ def _width(s: str, size: float) -> float:
 
 
 def coming(p: QPainter, s: Scene) -> None:
-    """The next attacks as bars that run out, the nearest one large. None of them has been announced by the game yet."""
+    """The next attacks as bars that run out, the nearest one large. None of them has been announced by the game yet. Where the
+    boss takes one of several, all but the first say so and stand close under it."""
     y = 6.0
     for i, c in enumerate(s.coming[:3]):
         h = 66.0 if i == 0 else 50.0
+        y -= 6 if c.instead else 0
         _bar(p, c, y, h, i == 0)
         y += h + 8
 
@@ -495,12 +497,17 @@ def _bar(p: QPainter, c: Coming, y: float, h: float, first: bool) -> None:
     else:
         p.drawEllipse(QPointF(at, y + h * 0.44), r, r)
     text(p, at, y + h * 0.44 + r * 0.42, _SHAPE.get(c.kind, "!"), r * 1.15, WHITE, outline=4)
-    number = "随时" if c.left <= 0 else str(math.ceil(c.left))
-    size = h * (0.50 if c.left <= 0 else 0.62)
+    due = c.left < 0.5                                  # what follows a task stands there at a tenth of a second until that is done
+    number = "随时" if due else str(math.ceil(c.left))
+    size = h * (0.50 if due else 0.62)
     used = text(p, x + w - 10, y + h * 0.66, number, size, YELLOW if soon else WHITE, "r", 6)
     room = w - h * 0.86 - used - 24
+    start = x + h * 0.86
+    if c.instead:
+        step = 8 + text(p, start, y + h * 0.60, "或", h * 0.40, YELLOW, "l", 5)
+        start, room = start + step, room - step
     name = _fit(c.name, room - (34 if c.heal else 0), int(h * 0.50), 20)
-    end = x + h * 0.86 + text(p, x + h * 0.86, y + h * 0.62, c.name, name, WHITE, "l", 5)
+    end = start + text(p, start, y + h * 0.62, c.name, name, WHITE, "l", 5)
     if c.heal:                                          # the group will need a heal
         cx, cy, arm = end + 20, y + h * 0.45, 11.0
         for edge, colour in ((3.0, QColor(0, 0, 0, 220)), (0.0, AGAIN)):

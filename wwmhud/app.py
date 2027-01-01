@@ -31,6 +31,7 @@ from .timers import Banner  # noqa: E402
 from .tracker import Scene, Tracker  # noqa: E402
 from .ui.overlay import PANELS, UNDER, Panel  # noqa: E402
 from .ui.paint import ground_of  # noqa: E402
+from .update import PAGE, newest, numbers  # noqa: E402
 from .voice import COUNT, FIXED, Voice, file_name, synthesise  # noqa: E402
 
 FROZEN = getattr(sys, "frozen", False)
@@ -59,7 +60,7 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True}
 
     def __init__(self, path: Path):
         self.path = path
@@ -105,6 +106,7 @@ class Engine:
         self._spoken: list[tuple[float, str]] = []
         self._told: dict[str, object] = {}
         self.look = ""                               # what has to be found in the scene, see Tracker.looking
+        self.paces = self.tracker.paces()            # how often each part of the screen is read, see there
         threading.Thread(target=self._read_loop, name="reader", daemon=True).start()
         threading.Thread(target=self._text_loop, name="text", daemon=True).start()
 
@@ -129,13 +131,14 @@ class Engine:
                     fresh = self.tracker.update(reading)
                     self._spoken += self.tracker.take_sounds()
                     self.look = self.tracker.looking(shot.t)
+                    self.paces = self.tracker.paces(self.look)
                 self._log_scene(shot.t)
             except Exception as error:  # noqa: BLE001 - one odd frame must not end the session
                 self.log(f"read error: {type(error).__name__}: {error}")
                 continue
-            if not self.look:
-                self.newest.pop("field", None)
             self.newest.update(shot.regions)
+            for name in [n for n in self.newest if not self.paces.get(n)]:
+                del self.newest[name]                # not read any more: an old picture would only mislead
             if "prompt" in shot.regions:
                 self.ground = ground_of(shot.regions["prompt"])
             if shot.t - self._remembered >= 0.5:
@@ -145,7 +148,7 @@ class Engine:
                 self._meter = reading.meter, [m.name for m in self.tracker.members if m.name is not None]
                 self._text_wake.set()
             skills = reading.skills                  # not from a loading screen, whose light band also passes for the skill bar
-            if skills is not None and skills.sure and skills.labels and shot.t - self._plates_at >= (0.4 if self.tracker.keys.open else 2.0):
+            if skills is not None and skills.sure and skills.labels and "strip" in self.tracker.open and shot.t - self._plates_at >= (0.4 if self.tracker.keys.open else 2.0):
                 self._plates, self._plates_at = skills.labels, shot.t
                 self._text_wake.set()
             if fresh is not None:
@@ -153,9 +156,12 @@ class Engine:
                 self._text_wake.set()
             self.busy_ms += 0.05 * ((time.perf_counter() - started) * 1000 - self.busy_ms)
 
-    def field_every(self) -> int:
-        """In how many shots the scene is needed once: fifteen times a second for dice, five for a countdown."""
-        return {"dice": 2, "beads": 6}.get(self.look, 0)
+    def watch(self, areas: set[str]) -> None:
+        """Only these areas are open; nothing is read for the others."""
+        with self.lock:
+            self.tracker.watch(areas)
+            self.look = self.look if "alert" in areas else ""
+            self.paces = self.tracker.paces(self.look)
 
     def _log_scene(self, t: float) -> None:
         """What was found in the scene and what is expected next, once each, to check it against a recording later."""
@@ -283,7 +289,7 @@ class Engine:
         mistake. By the time somebody has opened the menu, the mistake is several seconds old. Written on the side."""
         target = folder / f"{datetime.now():%Y%m%d-%H%M%S}"
         target.mkdir(parents=True, exist_ok=True)
-        now, history, newest = time.monotonic(), list(self.history), dict(self.newest)
+        now, history, newest = time.monotonic(), list(self.history), {n: p for n, p in dict(self.newest).items() if self.paces.get(n)}
 
         def write() -> None:
             try:
@@ -305,6 +311,8 @@ class Engine:
         return target
 
 
+# what the player can close, and how it is called in the menu; the health of the party has more than one way to be open
+CLOSABLE = (("strip", "脚下的技能、CD 和 buff"), ("alert", "首领提示，和几乎所有语音"), ("next", "首领下一招和倒计时"))
 # whose health is shown, see Scene.rows
 WHOSE = (("自动：治疗看全队，其他只看自己", "auto"), ("全队", "all"), ("只显示自己", "me"), ("不显示", "off"))
 
@@ -335,7 +343,8 @@ class Program:
         self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log, DATA / "音效")
         self.voice.tones = bool(self.settings.values["tones"])
         self._prepare_voice()
-        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, self.engine.field_every)
+        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, lambda: self.engine.paces)
+        self._watch()
         offsets = self.settings.values["offsets"]
         self.panels = {name: Panel(name, tuple(offsets.get(name, (0, 0)))) for name in PANELS}
         for panel in self.panels.values():
@@ -345,8 +354,11 @@ class Program:
         self.moving = False
         self.always = options.always
         self._looked, self._in_view = 0.0, True
+        self.newer: str | None = None                # a version that is newer than this one
+        self._closing = threading.Event()
         self._tray()
         self.capture.start()
+        threading.Thread(target=self._look_for_newer, name="update", daemon=True).start()
         self._frames, self._checked, self._status = 0, time.monotonic(), ""
         self.timer = QTimer()
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -361,12 +373,36 @@ class Program:
             threading.Thread(target=synthesise, args=(missing, DATA / "voice"), daemon=True).start()
         threading.Thread(target=self.voice.prepare, args=(self.engine.tracker.book.levels(), DATA / "voice" / "mixed"), name="tones", daemon=True).start()
 
+    def _look_for_newer(self, waits: tuple[float, ...] = (8, 60, 600, 3600)) -> None:
+        """Once after the start, when the first message has gone. Asked again only if nobody answered: the network may come later."""
+        for wait in waits:
+            if self._closing.wait(wait) or not self.settings.values["updates"]:
+                return
+            try:
+                found = newest()
+            except OSError as error:
+                self.log(f"update: no answer: {error}")
+                continue
+            self.log(f"update: the newest version is {found}, this is {__version__}")
+            if found and numbers(found) > numbers(__version__):
+                self.newer = found                   # the window thread tells it
+            return
+
+    def _tell(self, title: str, text: str, ms: int, action=None) -> None:  # noqa: ANN001
+        """A message beside the clock. `action` is what a click on it does."""
+        self._clicked = action
+        self.tray.showMessage(title, text, self.icons["on"], ms)
+
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(self.icons["waiting"])
+        self.tray.messageClicked.connect(lambda: self._clicked and self._clicked())
         menu = QMenu()
         menu.addAction(ABOUT).setEnabled(False)
         self.status_line = menu.addAction("启动中…")
         self.status_line.setEnabled(False)
+        self.newer_item = menu.addAction("")
+        self.newer_item.triggered.connect(self._open_page)
+        self.newer_item.setVisible(False)
         menu.addSeparator()
 
         def toggle(label: str, on: bool, action) -> QAction:  # noqa: ANN001
@@ -391,10 +427,12 @@ class Program:
         toggle("语音", self.voice.enabled, self._set_voice)
         toggle("口令前的警告音", bool(self.settings.values["tones"]), self._set_tones)
         toggle("3、2、1 倒数", bool(self.settings.values["countdown"]), self._set_countdown)
-        for name, (_, _, title) in PANELS.items():
-            if name != "party":
-                toggle(f"显示：{title}", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
+        menu.addSeparator()
+        menu.addAction("显示哪些区（关掉的不再识别，省 CPU）").setEnabled(False)
+        for name, what in CLOSABLE:
+            toggle(f"{PANELS[name][2]}（{what}）", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
         choice("小队血量条", WHOSE, self.settings.values["party"], self._set_party)
+        menu.addSeparator()
         self.move_item = toggle("移动位置（拖完再点一次）", False, self._set_moving)
         choice("大小", [(f"{percent}%", percent) for percent in (70, 85, 100, 125, 150)], round(self.settings.values["scale"] * 100), lambda percent: self._set_scale(percent / 100))
         menu.addSeparator()
@@ -402,13 +440,14 @@ class Program:
         toggle("录屏和截图时隐藏悬浮窗", bool(self.settings.values["hide_in_recordings"]), self._set_private)
         menu.addAction("保存刚才的画面（反馈问题用）").triggered.connect(self._save_moment)
         menu.addAction("打开数据文件夹").triggered.connect(lambda: os.startfile(DATA))
+        toggle("启动时查有没有新版", bool(self.settings.values["updates"]), self._set_updates)
         menu.addSeparator()
         menu.addAction("退出").triggered.connect(self.app.quit)
         self.menu = menu
         self.tray.setContextMenu(menu)
         self.tray.setToolTip(ABOUT)
         self.tray.show()
-        self.tray.showMessage(f"燕云悬浮窗 {__version__} 已启动", f"进游戏后自动显示。右键托盘里的菱形图标可以设置和退出。\n作者 {__author__}", self.icons["on"], 5000)
+        self._tell(f"燕云悬浮窗 {__version__} 已启动", f"进游戏后自动显示。右键托盘里的菱形图标可以设置和退出。\n作者 {__author__}", 5000)
 
     # ---- menu actions ----------------------------------------------------------------------------
 
@@ -432,10 +471,21 @@ class Program:
         hidden.discard(name) if on else hidden.add(name)
         self.settings.values["hidden"] = sorted(hidden)
         self.settings.save()
+        self._watch()
 
     def _set_party(self, whose: str) -> None:
         self.settings.values["party"] = whose
         self.settings.save()
+        self._watch()
+
+    def _open(self) -> set[str]:
+        """The areas the player wants to see."""
+        closed = {*self.settings.values["hidden"], *(["party"] if self.settings.values["party"] == "off" else [])}
+        return set(PANELS) - closed
+
+    def _watch(self) -> None:
+        self.engine.watch(self._open())
+        self.log("open: " + (" ".join(n for n in PANELS if n in self._open()) or "nothing") + ", read: " + " ".join(f"{n}/{every}" for n, every in self.engine.paces.items() if every))
 
     def _set_scale(self, value: float) -> None:
         self.settings.values["scale"] = value
@@ -463,7 +513,19 @@ class Program:
     def _save_moment(self) -> None:
         target = self.engine.save_moment(DATA / "captures")
         self.log(f"saved {target}")
-        self.tray.showMessage("已保存", f"画面和识别结果在 {target}", self.icons["on"], 4000)
+        self._tell("已保存", f"画面和识别结果在 {target}", 4000)
+
+    def _set_updates(self, on: bool) -> None:
+        self.settings.values["updates"] = on
+        self.settings.save()
+
+    def _open_page(self) -> None:
+        os.startfile(PAGE)                           # in the browser
+
+    def _tell_newer(self) -> None:
+        self.newer_item.setText(f"有新版 {self.newer}，点这里打开下载页")
+        self.newer_item.setVisible(True)
+        self._tell(f"有新版 {self.newer}", f"点这里打开下载页。现在用的是 {__version__}，以后也可以从托盘菜单最上面打开。", 10000, self._open_page)
 
     # ---- every 33 ms -----------------------------------------------------------------------------
 
@@ -474,12 +536,10 @@ class Program:
         if now - self._looked > 0.25:
             self._looked, self._in_view = now, self.always or self.capture.in_view
         self._speak(sounds)
-        hidden, whose = self.settings.values["hidden"], self.settings.values["party"]
-        scene.party = scene.rows(whose)
-        if whose == "off":
-            hidden = [*hidden, "party"]
+        shown = self._open()
+        scene.party = scene.rows(self.settings.values["party"])
         for name, panel in self.panels.items():
-            show = self.moving or (self.visible and self._in_view and scene.visible and area is not None and name not in hidden)
+            show = self.moving or (self.visible and self._in_view and scene.visible and area is not None and name in shown)
             if area is not None and not self.moving:
                 # a picture of the game's window never shows what lies over it, one of the whole screen does
                 panel.place(area, float(self.settings.values["scale"]), self.capture.mode != "monitor" or panel.unseen)
@@ -492,6 +552,8 @@ class Program:
                 panel.setVisible(show)
         if now - self._checked > 2:
             self._report(now, scene)
+            if self.newer and not self.newer_item.isVisible():
+                self._tell_newer()
 
     def _speak(self, sounds: list[str]) -> None:
         if not self.settings.values["countdown"]:    # the last second still beeps
@@ -504,7 +566,9 @@ class Program:
     def _report(self, now: float, scene: Scene) -> None:
         rate = (self.capture.frames - self._frames) / (now - self._checked)
         self._frames, self._checked = self.capture.frames, now
-        if self.capture.mode == "waiting":
+        if self.capture.mode == "idle":
+            status, icon = "四个区都关了，没有在识别", "waiting"
+        elif self.capture.mode == "waiting":
             status, icon = "没找到游戏窗口", "waiting"
         elif rate < 1:
             status, icon = "找到游戏，但没有画面", "off"
@@ -521,6 +585,7 @@ class Program:
             self.log(f"status: {status} (area {self.capture.area}, mode {self.capture.mode})")
 
     def close(self) -> None:
+        self._closing.set()
         self.timer.stop()
         self.capture.stop()
         with self.engine.lock:

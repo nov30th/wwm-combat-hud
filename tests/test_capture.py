@@ -83,13 +83,38 @@ def test_other_windows_are_not_read_through_the_monitor(world):
 
 
 def test_the_scene_is_only_cut_out_when_it_is_wanted(world):
-    seen, every = [], [0]
+    seen, every = [], {"prompt": 1, "field": 0}
     world.capture.on_shot = seen.append
-    world.capture.field_every = lambda: every[0]
+    world.capture.paces = lambda: every
     world.run(10, 200)
     assert seen and not any("field" in s.regions for s in seen)
     seen.clear()
-    every[0] = 2
+    every["field"] = 2
     world.run(10, 200)
     cut = [s.regions["field"] for s in seen if "field" in s.regions]
     assert len(cut) == pytest.approx(len(seen) / 2, abs=1) and cut[0].shape == (540, 1440, 3)
+
+
+def test_each_part_is_cut_out_as_often_as_it_is_wanted(world):
+    seen = []
+    world.capture.on_shot = seen.append
+    world.capture.paces = lambda: {"skills": 6, "prompt": 3, "boss": 2, "party": 2, "buffs": 0}
+    world.run(60, 200)
+    counts = {n: sum(n in s.regions for s in seen) for n in ("skills", "prompt", "boss", "party", "buffs")}
+    assert counts == pytest.approx({"skills": 20, "prompt": 40, "boss": 60, "party": 60, "buffs": 0}, abs=1)
+    assert not any({"boss", "party"} <= set(s.regions) for s in seen)        # they take turns
+    assert world.begun == ["window"]
+
+
+def test_nothing_is_captured_while_everything_is_closed(world):
+    paces, seen = {"skills": 0, "prompt": 0}, []
+    world.capture.on_shot = seen.append
+    world.capture.paces = lambda: paces
+    world.run(10, 200)
+    assert world.begun == [] and not seen and world.capture.mode == "idle"
+    paces["prompt"] = 1
+    world.run(5, 200)
+    assert world.begun == ["window"] and seen
+    paces["prompt"] = 0
+    world.run(2, 200)
+    assert world.capture._control is None and world.capture.mode == "idle"

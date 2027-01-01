@@ -38,6 +38,8 @@ READING = 0.6           # seconds in which the words of a new prompt are read; m
 
 TIMED = ("parry", "dodge", "jump")      # the moment matters: a beep one second before
 
+AREAS = ("strip", "alert", "party", "next")     # what the player can open and close, each with all that belongs to it
+
 # A break lasts 10 s, and 0.2 s more for every hit of the thrown umbrella, ten at most. Five breaks at 60 fps: 12.0 s.
 BREAK, PER_HIT, HITS = 10.0, 0.2, 10
 
@@ -188,6 +190,7 @@ class _Member:
 class Tracker:
     def __init__(self, assets: Path, store: Path | None = None):
         self.store = store
+        self.open = frozenset(AREAS)
         self.buff_info: dict[str, dict] = json.loads((assets / "buffs.json").read_text(encoding="utf-8"))
         ids = [i for i in self.buff_info if (assets / "buffs" / f"{i}.png").exists()]
         self.icon_ids = ids
@@ -311,16 +314,16 @@ class Tracker:
 
     def update(self, r: HudReading) -> Banner | None:
         """Feed one reading. Returns a new boss banner whose text should be recognised."""
-        fresh = None
+        fresh, wanted = None, self.paces()           # the last picture may still carry what has just been closed
         if r.skills is not None:
             self._skills(r.skills, r.t)
         if r.buffs is not None:
             self._buffs(r.buffs, r.t)
         if r.boss_read:
             self._boss(r.boss, r.t)
-        if r.party is not None:
+        if r.party is not None and wanted["party"]:
             self._party(r.party, r.t)
-        if r.prompt_read:
+        if r.prompt_read and wanted["prompt"]:
             fresh = self.banners.update(r.prompt, r.t)
             if r.prompt is not None:
                 self.low = r.prompt.low
@@ -337,24 +340,61 @@ class Tracker:
         self._voice(r.t)
         return fresh
 
+    # ---- what the player wants to see ------------------------------------------------------------
+
+    def watch(self, areas: set[str]) -> None:
+        """Only these areas are open. What is not read any more is forgotten, or it would stand there as it was last seen."""
+        if "alert" in areas and "alert" not in self.open:        # what was due while nobody could hear it is still to be said
+            self._nagged, self.umbrella_missing_since, self._kept = False, None, False
+        self.open = frozenset(areas)
+        paces = self.paces()
+        if not paces["prompt"]:
+            self.banners.current = self.banners.previous = self.banners.gone = None
+            self._staged = self.follow = self.bombs_clock = None
+            self.bombs.clear()
+            self.course.clear()
+        if not paces["party"]:
+            self.members, self.places, self.called = [], [], []
+
+    def paces(self, look: str = "") -> dict[str, int]:
+        """In how many pictures each part of the screen is read once; about thirty come in a second, 0 is never. What the player
+        has closed is not read, except for what an open area cannot do without, and that only as often as it has to be."""
+        strip, alert, party, after = (a in self.open for a in AREAS)
+        healer = self._healer
+        # the second press of the circle lights up for a moment only, and when the bombs go off everything depends on it
+        bombs = alert and healer and self.bombs_end is not None and -4 < self.bombs_end - self._updated < 6
+        return {
+            "skills": 1 if strip else 2 if bombs else 6 if self.open else 0,         # they also tell a fight from a menu and who is a healer
+            "buffs": 2 if strip else 6 if alert and healer else 0,   # is the umbrella out?
+            "prompt": 1 if alert else 3 if after else 0,
+            "boss": 2 if alert or after else 6 if self.open else 0,  # is there a fight at all?
+            # who is marked; is anybody hurt; are all of them dead. Never by the role alone: that is read here as well
+            "party": 2 if party else 3 if alert else 10 if strip or after else 0,
+            "meter": 80 if party or alert and healer else 0,         # whom to revive first
+            "field": {"dice": 2, "beads": 6}.get(look, 0) if alert else 0,
+        }
+
     # ---- what comes next -------------------------------------------------------------------------
 
     def _in_order(self, t: float) -> None:
         """Keeps the known order of attacks in step with the fight."""
         passed, self._updated = min(max(0.0, t - self._updated), 0.5), t
         gone = t - max(self.boss_seen, self.prompt_seen)
-        if self._all_down() or gone > (4 if self.course.health < 0.04 else 25):     # a glance at another window does not end a fight
+        # a glance at another window does not end a fight, nor does the drum: who beats it sees neither the boss's bar nor a prompt for half a minute
+        if self._all_down() or gone > (4 if self.course.health < 0.04 else 45):
             self.course.clear()
             return
         b = self.banners.current
-        if b is not None and b.id == self._heard[0] and b.begun is not None and abs(b.begun - self.course.since) > 1:
-            self.course.correct(b.begun)
+        if b is not None and b.id == self._heard[0]:
+            self.course.shown(b.last_seen)
+            if b.begun is not None and abs(b.begun - self.course.since) > 1:
+                self.course.correct(b.begun)
         if self.exhausted_since is not None:
-            self.course.pause(t, self._break_left(t), passed)
+            self.course.pause(passed)
 
     def _place_it(self, b: Banner, meaning: Meaning) -> None:
         """Tells the order which prompt this is, once, and again when it is known better."""
-        if meaning.known and self._heard != (b.id, meaning.known):
+        if meaning.known and self._heard != (b.id, meaning.known) and self.open & {"alert", "next"}:
             self._heard = b.id, meaning.known
             self.course.heard(meaning.known, b.begun or b.started)
 
@@ -374,7 +414,7 @@ class Tracker:
 
     def looking(self, t: float) -> str:
         """What has to be found in the scene now. Nothing most of the time, and then it costs nothing."""
-        b = self.banners.current
+        b = self.banners.current if "alert" in self.open else None
         meaning = self.meanings.get(b.id) if b is not None else None
         if meaning is None or not meaning.sure:
             return ""
@@ -889,7 +929,9 @@ class Tracker:
     # ---- sound -----------------------------------------------------------------------------------
 
     def _say(self, what: str, t: float, gap: float) -> None:
-        if what and t - self._said.get(what, -1e9) >= gap:
+        """Every call belongs to the prompts of the boss and is silent with them; that many are nearly dead, to the health of the party as well."""
+        heard = "alert" in self.open or what == "#low" and "party" in self.open
+        if what and heard and t - self._said.get(what, -1e9) >= gap:
             self._said[what] = t
             self.sounds.append((t, what))
 

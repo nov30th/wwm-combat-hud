@@ -60,7 +60,7 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True, "server": "cn", "speaker": "standard", "rate": FULL}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True, "server": "cn", "speaker": "standard", "look": "dark", "rate": FULL}
 
     def __init__(self, path: Path):
         self.path = path
@@ -86,7 +86,7 @@ class Settings:
         usual = cls.DEFAULTS.get(name)
         if isinstance(usual, (int, float)) and not isinstance(usual, bool):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-        allowed = {"party": [v for _, v in WHOSE], "server": [v for _, v in SERVERS], "speaker": [v for _, v in SPEAKERS]}.get(name)
+        allowed = {"party": [v for _, v in WHOSE], "server": [v for _, v in SERVERS], "speaker": [v for _, v in SPEAKERS], "look": ["dark", "light"]}.get(name)
         return usual is None or type(value) is type(usual) and (allowed is None or value in allowed)
 
     def save(self) -> None:
@@ -524,6 +524,7 @@ class Program:
     # ---- the settings window ---------------------------------------------------------------------
 
     def open_settings(self) -> None:
+        began = time.perf_counter()
         try:
             if self.window is None:
                 from .board import Board
@@ -531,6 +532,7 @@ class Program:
 
                 self.window = SettingsWindow(Board(self, DATA), ASSETS)
             self.window.open()
+            self.log(f"settings window: open after {1000 * (time.perf_counter() - began):.0f} ms")
         except Exception as error:  # noqa: BLE001 - the calls in a fight do not depend on it
             self.log(f"settings window: {type(error).__name__}: {error}")
             self.window = None
@@ -741,6 +743,7 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=0, help="close by itself after this long (for testing)")
     parser.add_argument("--build", type=int, default=0, help="behave as on this build of Windows, 19045 for Windows 10 (for testing)")
     parser.add_argument("--beside", action="store_true", help="start although another copy is running (for testing)")
+    parser.add_argument("--settings", action="store_true", help="open the settings at once (for testing)")
     options = parser.parse_args()
     if _already_running() and not options.beside:
         ctypes.WinDLL("user32").MessageBoxW(None, "悬浮窗已经在运行了，看右下角托盘里的菱形图标。", "燕云悬浮窗", 0x40)
@@ -751,6 +754,8 @@ def main() -> int:
     # without a console window an uncaught error would leave no trace
     sys.excepthook = lambda kind, error, _trace: program.log(f"error: {kind.__name__}: {error}")
     threading.excepthook = lambda args: program.log(f"error in {args.thread.name if args.thread else '?'}: {args.exc_type.__name__}: {args.exc_value}")
+    if options.settings:
+        QTimer.singleShot(1500, program.open_settings)
     if options.seconds:
         QTimer.singleShot(int(options.seconds * 1000), app.quit)
     code = app.exec()

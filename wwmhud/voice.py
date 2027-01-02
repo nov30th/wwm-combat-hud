@@ -92,7 +92,14 @@ def _write(out: Path, whole: np.ndarray, rate: int) -> None:
         f.setsampwidth(2)
         f.setframerate(rate)
         f.writeframes((whole * 32767).round().astype("<i2").tobytes())
-    part.replace(out)
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.0):
+        try:
+            part.replace(out)
+            return
+        except PermissionError:                      # a virus scanner looks at every new file for a moment
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 def mix(tone: Path, words: Path, lead: float, out: Path, rate: int = 22050) -> None:

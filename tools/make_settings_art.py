@@ -1,10 +1,10 @@
 """Developer tool: make the pictures and fonts of the settings window again, in assets/settings.
 
-    python tools/make_settings_art.py pictures        with the program's own Python
+    python tools/make_settings_art.py pictures scroll with the program's own Python
     python tools/make_settings_art.py fonts           with any Python that has fontTools; after every change of a text
 
 The pictures need a still of the game without the ID of the player (work/settings/build/source/stage.png, not in the repository).
-The fonts need the full fonts, all under the SIL Open Font License: Noto Sans SC, Noto Serif SC, Long Cang, Ma Shan Zheng.
+The fonts need the full fonts, all under the SIL Open Font License: Noto Sans SC, Noto Serif SC, Ma Shan Zheng, Long Cang.
 """
 
 from __future__ import annotations
@@ -20,21 +20,86 @@ STAGE = ROOT / "work" / "settings" / "build" / "source" / "stage.png"
 
 # ---- pictures --------------------------------------------------------------------------------------
 
+# what the game itself draws over the fight, on the picture of 1920x1080: the quiet ground has none of it
+OWN = ((560, 0, 1320, 134), (1760, 10, 1920, 100), (10, 690, 430, 1060), (1360, 680, 1900, 1060), (780, 905, 1140, 1024), (1190, 930, 1290, 1050), (550, 995, 615, 1055),
+       (1640, 150, 1920, 460), (1790, 505, 1920, 625), (0, 500, 480, 640))
+WIDE, HIGH, SHOWN = 1240, 830, 697.5                    # the window, and how far down the picture of the game goes
+
+
+def pictures() -> None:
+    """For the dark look; the brush pictures are for both."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import cv2
+    import numpy as np
+    from PySide6.QtWidgets import QApplication
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import settings_ink
+
+    from wwmhud.ui import ink
+
+    def save(name: str, a: np.ndarray, quality: int = 0) -> None:
+        data = cv2.imencode(Path(name).suffix, np.clip(a, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, quality] if quality else [cv2.IMWRITE_PNG_COMPRESSION, 9])[1]
+        (TARGET / name).write_bytes(data.tobytes())
+        print(f"{name}: {len(data) // 1024} KB")
+
+    def clouds(w: int, h: int, cell: float, seed: int) -> np.ndarray:
+        return sum(settings_ink.noise(w, h, cell / 2**i, seed + i) * 0.5**i for i in range(4)) / 1.875
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 - painting needs it
+    TARGET.mkdir(parents=True, exist_ok=True)
+    # every brush picture, one cell each
+    n, across = ink.CELL, ink.ACROSS
+    sheet = np.zeros((n * -(-len(ink.PICTURES) // across), n * across), np.float32)
+    for i, name in enumerate(ink.PICTURES):
+        y, x = n * (i // across), n * (i % across)
+        sheet[y : y + n, x : x + n] = cv2.resize(settings_ink.picture(name), (n, n), interpolation=cv2.INTER_AREA) * 255
+    save("tiles.png", sheet)
+    # the game as it is, for the moment in which an area is moved
+    still = cv2.imdecode(np.frombuffer(STAGE.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    save("still.jpg", still, 84)
+    # the same without the game's own signs, and drowned in ink towards the edges, where the settings stand
+    mask = np.zeros(still.shape[:2], np.uint8)
+    for x0, y0, x1, y1 in OWN:
+        mask[y0:y1, x0:x1] = 255
+    small = cv2.resize(mask, (480, 270), interpolation=cv2.INTER_NEAREST)
+    plain = cv2.inpaint(cv2.resize(still, (480, 270), interpolation=cv2.INTER_AREA), cv2.dilate(small, np.ones((3, 3), np.uint8)), 5, cv2.INPAINT_TELEA)
+    plain = cv2.GaussianBlur(cv2.resize(plain, (1920, 1080), interpolation=cv2.INTER_CUBIC), (0, 0), 5)
+    share = cv2.GaussianBlur(mask.astype(np.float32) / 255, (0, 0), 7)[..., None]
+    calm = still * (1 - share) + (plain + (settings_ink.noise(1920, 1080, 2.2, 5)[..., None] - 0.5) * 9) * share
+    k = 1920 / WIDE
+    w, h = 1920, round(HIGH * k)
+    calm = np.concatenate([calm, cv2.GaussianBlur(calm[:: -1][: h - 1080], (0, 0), 40)]).astype(np.float32)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32) / k
+    u, v = np.abs(x - 620) / 408, np.abs(y - 345) / np.where(y < 345, 330, 326)
+    far = (u**3.2 + v**3.2) ** (1 / 3.2)
+    d = np.clip((far - 0.86 + (clouds(w, h, 230, 21) - 0.5) * 0.34 + (clouds(w, h, 26, 31) - 0.5) * 0.09) / 0.17, 0, 1)
+    d = d * d * (3 - 2 * d)
+    low = np.clip((y - SHOWN + 60) / 60, 0, 1)
+    rim = np.exp(-(((d - 0.22) / 0.16) ** 2)) * 0.16    # the ink collects where the wash ended
+    d = np.clip(d * (0.72 + 0.14 * clouds(w, h, 90, 41)) + rim + low * 0.5, 0, 0.9 + 0.06 * low)[..., None]
+    save("ground.jpg", calm * 0.92 * (1 - d) + np.array(ink.NIGHT, np.float32) * d, 86)
+
+
 # where the game stays in colour, on the picture of 1920x1080: from the boss's bar to under the skills, wide enough for all areas at
 # 150 %, and clear of everything in the corners: the party list, the wheels of skills, the buttons at the top right
 ALIVE = ((500, -60), (1410, -60), (1450, 120), (1560, 290), (1600, 450), (1575, 590), (1450, 668), (1372, 715), (1368, 870), (1318, 922), (1192, 938),
          (1180, 1010), (1120, 1058), (800, 1058), (672, 1012), (640, 972), (545, 930), (508, 850), (492, 740), (440, 672), (388, 610), (380, 500), (335, 430), (362, 290), (460, 120))
 
 
-def pictures() -> None:
+def scroll() -> None:
+    """For the light look."""
     import cv2
     import numpy as np
 
-    from wwmhud.ui.ink import GRAIN, SHEET, noise, smooth
+    from wwmhud.ui.ink import noise, smooth
+    from wwmhud.ui.scroll import GRAIN, SHEET
 
     def save(name: str, a: np.ndarray, quality: int) -> None:
         data = cv2.imencode(Path(name).suffix, np.clip(a, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, quality] if quality else [])[1]
-        (TARGET / name).write_bytes(data.tobytes())
+        (TARGET / "scroll" / name).write_bytes(data.tobytes())
         print(f"{name}: {len(data) // 1024} KB")
 
     def blurred(a: np.ndarray, sigma: float) -> np.ndarray:
@@ -89,7 +154,7 @@ def pictures() -> None:
         k = w / 1920
         return d + noise(h, w, 110 * k, 11, 2.2) * 13 + noise(h, w, 40 * k, 12, 3.5) * 11 + noise(h, w, 11 * k, 13, 5) * 8 + noise(h, w, 4 * k, 14, 3) * 4
 
-    TARGET.mkdir(parents=True, exist_ok=True)
+    (TARGET / "scroll").mkdir(parents=True, exist_ok=True)
     w, h = 1920, 1080
     src = cv2.imdecode(np.frombuffer(STAGE.read_bytes(), np.uint8), cv2.IMREAD_COLOR).astype(np.float32)
     grey = src.mean(axis=2)
@@ -128,7 +193,7 @@ def pictures() -> None:
 NOTO = Path("C:/Windows/Fonts")
 MORE = ROOT / "work" / "concept" / "assets" / "fonts"
 SOURCES = {"sans.ttf": (NOTO / "NotoSansSC-VF.ttf", 400), "sans-medium.ttf": (NOTO / "NotoSansSC-VF.ttf", 500), "sans-bold.ttf": (NOTO / "NotoSansSC-VF.ttf", 700),
-           "serif.ttf": (NOTO / "NotoSerifSC-VF.ttf", 700), "brush.ttf": (MORE / "LongCang-Regular.ttf", None), "carved.ttf": (MORE / "MaShanZheng-Regular.ttf", None)}
+           "serif.ttf": (NOTO / "NotoSerifSC-VF.ttf", 700), "brush.ttf": (MORE / "MaShanZheng-Regular.ttf", None), "written.ttf": (MORE / "LongCang-Regular.ttf", None)}
 ALWAYS = "".join(map(chr, range(32, 127))) + "·×…—–“”‘’、，。；：！？（）「」《》【】％＋－／～°→←↑↓"
 
 
@@ -139,23 +204,25 @@ def texts(path: Path) -> set[str]:
     return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in notes}
 
 
-def brushed(path: Path) -> dict[str, str]:
-    """The few signs that are written with a brush or carved, as settings.py names them."""
-    found = {}
-    for n in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("BRUSHED", "CUT"):
-            found[n.targets[0].id] = ast.literal_eval(n.value)
-    return found
+def named(path: Path) -> dict[str, ast.expr]:
+    """What a module calls by a name."""
+    return {n.targets[0].id: n.value for n in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+
+
+def headings(tell: ast.expr) -> set[str]:
+    """Of all explanations, which are written with the brush."""
+    return {ast.literal_eval(v)[0] for k, v in zip(tell.keys, tell.values) if k is not None}
 
 
 def needed() -> dict[str, str]:
     """All signs each font has to have. The words of the status line and of the notes come from app.py."""
-    window, program = ROOT / "wwmhud" / "ui" / "settings.py", ROOT / "wwmhud" / "app.py"
-    own, all_ = texts(window), texts(window) | texts(program) | texts(ROOT / "wwmhud" / "__init__.py")
+    folder, program = ROOT / "wwmhud" / "ui", ROOT / "wwmhud" / "app.py"
+    own = texts(folder / "window.py") | texts(folder / "battlefield.py") | texts(folder / "scroll.py")
+    all_ = own | texts(program) | texts(ROOT / "wwmhud" / "__init__.py")
     signs = lambda s: "".join(sorted({c for one in s for c in one if c.isprintable()} | set(ALWAYS)))  # noqa: E731
+    window, light = named(folder / "window.py"), named(folder / "scroll.py")
     short = signs({s for s in own if len(s) <= 24})     # headings and labels; the long explanations are only ever set in the plain one
-    extra = brushed(window)
-    return {"sans.ttf": signs(all_), "sans-medium.ttf": signs({s for s in all_ if len(s) <= 24} | texts(program)), "sans-bold.ttf": short, "serif.ttf": short, "brush.ttf": extra["BRUSHED"], "carved.ttf": extra["CUT"]}
+    return {"sans.ttf": signs(all_), "sans-medium.ttf": signs({s for s in all_ if len(s) <= 24} | texts(program)), "sans-bold.ttf": short, "serif.ttf": short, "brush.ttf": signs(headings(window["TELL"]) | {ast.literal_eval(window["NAME"]), ast.literal_eval(light["CUT"])}), "written.ttf": ast.literal_eval(light["BRUSHED"])}
 
 
 def fonts() -> None:
@@ -198,4 +265,4 @@ def fonts() -> None:
 
 if __name__ == "__main__":
     for what in sys.argv[1:] or ["pictures"]:
-        {"pictures": pictures, "fonts": fonts}[what]()
+        {"pictures": pictures, "scroll": scroll, "fonts": fonts}[what]()

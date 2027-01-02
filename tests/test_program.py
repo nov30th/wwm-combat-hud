@@ -526,14 +526,29 @@ def test_when_the_settings_window_cannot_be_made_the_player_is_told(program, mon
     assert "打不开" in told[0][0] and "菜单" in told[0][1] and program.window is None
 
 
-def test_every_control_of_the_real_window_reaches_the_program(program, monkeypatch, tmp_path):
+@pytest.fixture()
+def borrowed_fonts():
+    """Without a screen there are no fonts at all: the panels of the other tests would write with those of the settings window."""
+    from PySide6.QtGui import QFontDatabase
+
+    from wwmhud.ui import ink, paint
+
+    yield
+    QFontDatabase.removeAllApplicationFonts()
+    ink.load_fonts.cache_clear()
+    paint._stamp.cache_clear()
+
+
+@pytest.mark.parametrize("look", ["dark", "light"])
+def test_every_control_of_the_real_window_reaches_the_program(program, monkeypatch, tmp_path, look, borrowed_fonts):
     """Window, board and menu together, without a fake between them."""
     from wwmhud import app as module, board as other
     from wwmhud.board import Board
-    from wwmhud.ui import settings as ui
+    from wwmhud.ui import settings as ui, window as common
 
     opened, heard, done = [], [], []
-    monkeypatch.setattr(ui, "animated", lambda: False)
+    monkeypatch.setattr(common, "animated", lambda: False)
+    program.settings.values["look"] = look
     monkeypatch.setattr(other.os, "startfile", opened.append)
     monkeypatch.setattr(program.voice, "listen", lambda what: heard.append(what) if what.startswith("#") else None)          # a change of the speaker is heard as well
     monkeypatch.setattr(program, "_save_moment", lambda: done.append("save"))
@@ -542,6 +557,7 @@ def test_every_control_of_the_real_window_reaches_the_program(program, monkeypat
     program.muted = False
     window = program.window = ui.SettingsWindow(Board(program, tmp_path), module.ASSETS)
     window.prepare(1.0)
+    assert window.LOOK == look
     names, pressed, values = {item.name for item in window.items}, set(), program.settings.values
 
     def press(name):
@@ -555,7 +571,7 @@ def test_every_control_of_the_real_window_reaches_the_program(program, monkeypat
     for on in (False, True):
         press("shown")
         assert program.visible == on == window.state["shown"]
-    for topic, options in ui.CHOICES.items():
+    for topic, options in common.CHOICES.items():
         options, first = list(options), program.choices[topic]
         assert set(options) == set(first), topic                         # the window and the menu offer the same
         for value in [*options[1:], options[0]]:
@@ -579,6 +595,12 @@ def test_every_control_of_the_real_window_reaches_the_program(program, monkeypat
     assert done == ["save"] and len(opened) == 3                         # the first click on quit only asks
     press("quit")
     assert done == ["save", "quit"]
+    press("look")
+    assert window.LOOK == values["look"] == module.Settings(module.DATA / "settings.json").values["look"] != look      # for the next start as well
+    assert {item.name for item in window.items} == names                 # both can do the same
+    window._dressed = 0.0                                                # and not the second half of a double click
+    press("look")
+    assert window.LOOK == look
     assert names - pressed <= {"close", "page"}, names - pressed
 
 

@@ -1,5 +1,5 @@
 """What the settings window sees and changes. A setting is switched in one place only, the entries of the tray menu: the window
-flips those, so the two always agree."""
+flips those, so the two always agree. Only its own look is no business of the menu."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class Board:
         self._program, self._data = program, data
 
     def get(self, name: str):  # noqa: ANN201
+        if name == "look":
+            return self._kept(name)
         if name in self._program.choices:
             return next((value for value, item in self._program.choices[name].items() if item.isChecked()), self._kept(name))
         return self._program.items[name].isChecked()
@@ -32,7 +34,10 @@ class Board:
         return self._program.settings.values[name]
 
     def set(self, name: str, value) -> None:  # noqa: ANN001
-        if name in self._program.choices:
+        if name == "look":
+            self._program.settings.values[name] = value
+            self._program.settings.save()
+        elif name in self._program.choices:
             self._program.choices[name][value].trigger()
         else:
             self._program.items[name].setChecked(bool(value))

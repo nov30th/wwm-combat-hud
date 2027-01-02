@@ -12,7 +12,7 @@ class FakeBoard:
     about = "燕云悬浮窗 0.5.0 · 作者 HOHO``"
 
     def __init__(self, able: bool = True, note: tuple[str, str] = ("", ""), offsets: dict | None = None, **values):
-        self.values = {"shown": True, "strip": True, "alert": True, "next": True, "voice": True, "tones": True, "countdown": True, "private": True, "screen": False, "updates": True, "party": "auto", "scale": 1.0, "rate": 30, "server": "cn", **values}
+        self.values = {"shown": True, "strip": True, "alert": True, "next": True, "voice": True, "tones": True, "countdown": True, "private": True, "screen": False, "updates": True, "party": "auto", "scale": 1.0, "rate": 30, "server": "cn", "speaker": "standard", **values}
         self.places = {"strip": (0.0, 0.0), "alert": (0.0, 0.0), "party": (0.0, 0.0), "next": (0.0, 0.0), **(offsets or {})}
         self.able, self.note, self.line = able, note, ("识别中：每秒 30 次，每次 12 毫秒", "on")
         self.calls: list[tuple] = []
@@ -286,12 +286,12 @@ def test_slips_follow_a_rule():
 def test_tab_goes_in_reading_order(make):
     w = make(note=("", "0.4.2"))
     seen = []
-    for _ in range(26):
+    for _ in range(27):
         press(w, Key.Key_Tab)
         seen.append(w._focus)
         assert w._told == w._focus                      # focus explains as the pointer does
     assert seen == ["quit", "page", "save", "data", "film", "close", "area alert", "area party", "area next", "area strip", "reset", "updates", "shown", "scale 1.0", "party auto", "private",
-                    "voice", "sounds", "tones", "tone deadly", "countdown", "server cn", "rate 30", "screen", "quit", "page"]
+                    "voice", "speaker standard", "sounds", "tones", "tone deadly", "countdown", "server cn", "rate 30", "screen", "quit", "page"]
     press(w, Key.Key_Backtab, how=Shift)
     assert w._focus == "quit"
     assert not w.board.calls

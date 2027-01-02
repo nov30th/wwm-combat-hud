@@ -64,6 +64,7 @@ TELL = {
     "party": ("小队血量看谁", "自动：治疗看全队，其他职业只看自己。想一直看全队就选「全队」。选「不显示」和关掉小队血量是一回事。"),
     "private": ("录屏和截图时隐藏", "直播、录像和截图里看不到悬浮窗，你自己照常看得到。想把效果录给别人看，就关掉它。"),
     "voice": ("语音", "用中文喊口令，例如「卸势」「躲开」「抬血」。重要的会打断不重要的，晚了就不喊。游戏不在最前面时不出声。"),
+    "speaker": ("音声", "谁来喊口令。标准是程序自带的声音，HOHO 是作者本人的声音。点一下就换，马上念一句给你听。你放进音效文件夹的，始终优先。"),
     "tones": ("口令前的警告音", "先响一声再喊，听声音就知道多严重。致命是躲不掉就团灭的，危险是要卸、要躲、要跳的，点名是点到你了，提示是其他要做的事。点一下就能听。"),
     "countdown": ("3、2、1 倒数", "已知招的最后三秒报数，跟着数就能卡准时间。关掉后，最后 1 秒还会嘀一声。"),
     "sounds": ("换成自己的音效", "打开音效文件夹，里面有说明。把音频放进去，文件名照说明写，重开程序生效。wav、mp3、ogg、m4a 都行。"),
@@ -92,9 +93,10 @@ SHORT = {
 SIZES = {0.7: "70%", 0.85: "85%", 1.0: "100%", 1.25: "125%", 1.5: "150%"}
 WHOSE = {"auto": "自动", "all": "全队", "me": "只看自己", "off": "不显示"}
 SERVERS = {"cn": "国服", "global": "国际服"}
+SPEAKERS = {"standard": "标准", "hoho": "HOHO"}
 TONES = {"deadly": "致命", "danger": "危险", "mark": "点名", "notice": "提示"}
 RATES = {n: f"每秒 {n} 次" for n in (30, 15, 10, 5, 2)}
-CHOICES = {"scale": SIZES, "party": WHOSE, "server": SERVERS, "rate": RATES}
+CHOICES = {"scale": SIZES, "party": WHOSE, "server": SERVERS, "speaker": SPEAKERS, "rate": RATES}
 NUMBERS = {"scale": lambda v: f"{round(v * 100)}%", "rate": lambda v: f"每秒 {v:g} 次"}         # the settings file may hold another one
 SWITCHES = ("shown", "private", "voice", "tones", "countdown", "screen", "updates")
 
@@ -349,7 +351,7 @@ class Window(QWidget):
         """The switches and choices, for every area whether it is on and where it is, and the lines of words."""
         get = self.board.get
         state = {n: bool(get(n)) for n in (*SWITCHES, "strip", "alert", "next")}
-        state |= {"party": get("party") if get("party") in WHOSE else "auto", "scale": float(get("scale")), "rate": float(get("rate")), "server": get("server")}
+        state |= {"party": get("party") if get("party") in WHOSE else "auto", "scale": float(get("scale")), "rate": float(get("rate")), "server": get("server"), "speaker": get("speaker")}
         state["health"] = state["party"] != "off"       # the area in the picture and "whose" are one and the same
         state["private"] = state["private"] and self.board.can("private")
         self.state = state
@@ -930,6 +932,8 @@ class SettingsWindow(Window):
             add(f"party {v}", LOOK - 4 + i * 79, y2 + 6.5, 74, 68)
         add("private", LOOK - 7, y3 - 21, 346, 84)
         add("voice", HEAR - 7, y1 - 21, 318, 48)
+        for i, v in enumerate(SPEAKERS):
+            add(f"speaker {v}", HEAR + 196 + i * 62, y1 - 20, 58, 26)
         add("sounds", HEAR, y1 + 37, width(TELL["sounds"][0], font(13, MEDIUM)) + 34, 26)
         add("tones", HEAR - 7, y2 - 21, 318, 48)
         for i, v in enumerate(TONES):
@@ -1007,7 +1011,7 @@ class SettingsWindow(Window):
         w = say(p, x, y, TELL[topic][0], font(15.5, SERIF))
         if topic == "rate":                             # too long for that
             say(p, x, y + 20, SHORT[topic], font(13), SOFT)
-        elif topic in CHOICES:
+        elif topic in CHOICES and topic in SHORT:
             say(p, x + w + 12, y, SHORT[topic], font(13), SOFT)
 
     def _words_of(self, p: QPainter, x: float, y: float, topic: str, room: float) -> None:
@@ -1365,6 +1369,9 @@ class SettingsWindow(Window):
             self._choice(p, hit, "party", v, words, cx, y2 + 68.5, QRectF(cx - 35, y2 + 9.5, 70, 43), 9)
         for i, (v, words) in enumerate(SERVERS.items()):
             self._choice(p, hit, "server", v, words, READ + 28, y1 + 31.5 + i * 32, QRectF(READ + 1, y1 + 13 + i * 32, 54, 27), 13)
+        for i, (v, words) in enumerate(SPEAKERS.items()):
+            cx = HEAR + 225 + i * 62
+            self._choice(p, hit, "speaker", v, words, cx, y1 - 2.5, QRectF(cx - 28, y1 - 19, 56, 25), 21)
         for i, v in enumerate(RATES):
             cx = READ + 23 + i * 54
             self._choice(p, hit, "rate", v, str(v), cx, y2 + 73.5, QRectF(cx - 25, y2 + 27.5, 50, 32), 17)
@@ -1664,6 +1671,8 @@ class SettingsWindow(Window):
                 d.setPen(QPen(QColor(0, 0, 0, a), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 d.drawArc(QRectF(166 - r, 96 - r, 2 * r, 2 * r), -42 * 16, 84 * 16)
         self._ink(p, "voice", draw)
+
+    _picture_speaker = _picture_voice
 
     def _picture_tones(self, p: QPainter, item: Item) -> None:
         """One of them large; for the switch itself the order: first the tone, then the words."""

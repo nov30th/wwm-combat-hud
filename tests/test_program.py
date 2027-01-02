@@ -354,6 +354,25 @@ def test_the_server_can_be_changed_and_is_kept(program):
     assert not engine.tracker.book.english and not engine.reader.prompt.wide
 
 
+def test_the_speaker_can_be_changed_and_is_kept(program, monkeypatch):
+    from wwmhud import app as module
+    from wwmhud.voice import file_name
+
+    heard = []
+    monkeypatch.setattr(program, "listen", heard.append)
+    usual = program.voice._plain("准备抬血")
+    assert usual.parent.name == "voice" and program.choices["speaker"]["standard"].isChecked()
+    program.choices["speaker"]["hoho"].trigger()
+    assert program.voice._plain("准备抬血").parent.name == "voice_hoho" and heard == ["准备抬血"]         # one hears at once who it is
+    assert program.voice._plain("#danger").parent.name == "voice"                                       # what he has not spoken comes from the usual one
+    assert module.Settings(module.DATA / "settings.json").values["speaker"] == "hoho"
+    again = module.Program(program.app, argparse.Namespace(screen=False, mute=True, always=True, seconds=0, build=0))
+    assert again.voice._plain("准备抬血") == module.ASSETS / "voice_hoho" / file_name("准备抬血")
+    again.close()
+    program.choices["speaker"]["standard"].trigger()
+    assert program.voice._plain("准备抬血") == usual
+
+
 def test_how_often_the_screen_is_read_can_be_turned_down(program, monkeypatch):
     from wwmhud import app as module
 
@@ -516,7 +535,7 @@ def test_every_control_of_the_real_window_reaches_the_program(program, monkeypat
     opened, heard, done = [], [], []
     monkeypatch.setattr(ui, "animated", lambda: False)
     monkeypatch.setattr(other.os, "startfile", opened.append)
-    monkeypatch.setattr(program.voice, "listen", heard.append)
+    monkeypatch.setattr(program.voice, "listen", lambda what: heard.append(what) if what.startswith("#") else None)          # a change of the speaker is heard as well
     monkeypatch.setattr(program, "_save_moment", lambda: done.append("save"))
     monkeypatch.setattr(program.app, "quit", lambda: done.append("quit"))
     monkeypatch.setattr(program.capture, "_end_session", lambda: None)

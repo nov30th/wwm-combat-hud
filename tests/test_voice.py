@@ -5,6 +5,7 @@ import time
 import wave
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from wwmhud import voice
@@ -23,6 +24,22 @@ def test_every_phrase_has_a_playable_file():
     for phrase in phrases:
         with wave.open(str(SOUNDS / voice.file_name(phrase))) as f:
             assert 0.05 < f.getnframes() / f.getframerate() < 3, phrase
+
+
+def test_the_other_speaker_says_everything_and_is_as_quick():
+    """A call that takes longer is over too late, and a slow number of the countdown would be wrong."""
+    usual, other = ({f.name: f for f in (ROOT / "assets" / name).glob("say_*.wav")} for name in ("voice", "voice_hoho"))
+    assert not set(other) - set(usual)
+    book = PromptBook(ROOT / "assets" / "prompts.json", ROOT / "assets" / "english.json")
+    book.speak(True)
+    needed = {voice.file_name(p) for p in set(voice.FIXED) | set(book.phrases())}
+    assert not needed - set(other)
+    for name, f in other.items():
+        x = voice.samples(f)
+        assert 2205 < len(x) < 1.3 * len(voice.samples(usual[name])) + 2205, name
+        assert 0.05 < float(np.abs(x).max()) <= 1.0 and float(np.abs(x[:1100]).max()) > 0.01, name     # not silent, and it begins at once
+    for n in voice.COUNT:
+        assert len(voice.samples(other[voice.file_name(n)])) / 22050 < 0.5
 
 
 @pytest.fixture()

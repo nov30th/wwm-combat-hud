@@ -60,7 +60,7 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True, "server": "cn", "rate": FULL}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True, "server": "cn", "speaker": "standard", "rate": FULL}
 
     def __init__(self, path: Path):
         self.path = path
@@ -86,7 +86,7 @@ class Settings:
         usual = cls.DEFAULTS.get(name)
         if isinstance(usual, (int, float)) and not isinstance(usual, bool):
             return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-        allowed = {"party": [v for _, v in WHOSE], "server": [v for _, v in SERVERS]}.get(name)
+        allowed = {"party": [v for _, v in WHOSE], "server": [v for _, v in SERVERS], "speaker": [v for _, v in SPEAKERS]}.get(name)
         return usual is None or type(value) is type(usual) and (allowed is None or value in allowed)
 
     def save(self) -> None:
@@ -341,6 +341,7 @@ CLOSABLE = (("strip", "脚下的技能、CD 和 buff"), ("alert", "首领提示�
 # whose health is shown, see Scene.rows
 WHOSE = (("自动：治疗看全队，其他只看自己", "auto"), ("全队", "all"), ("只显示自己", "me"), ("不显示", "off"))
 SERVERS = (("国服", "cn"), ("国际服（按英文提示来认）", "global"))
+SPEAKERS = (("标准", "standard"), ("HOHO（作者本人的声音）", "hoho"))           # who speaks the calls; the files of hoho are in assets/voice_hoho
 
 
 def tray_icon(colour: str) -> QIcon:
@@ -385,7 +386,7 @@ class Program:
         self.engine.speak(str(self.settings.values["server"]))
         self.rate = min(FULL, max(RATES[-1], int(self.settings.values["rate"])))
         self.engine.set_rate(self.rate)
-        self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log, DATA / "音效")
+        self.voice = Voice(self._spoken_by(str(self.settings.values["speaker"])), bool(self.settings.values["voice"]) and not options.mute, self.log, DATA / "音效")
         self.voice.tones = bool(self.settings.values["tones"])
         self._prepare_voice()
         self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, lambda: self.engine.paces, build, self.rate)
@@ -498,6 +499,7 @@ class Program:
             toggle(name, f"{PANELS[name][2]}（{what}）", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
         choice("party", "小队血量条", WHOSE, self.settings.values["party"], self._set_party)
         choice("server", "服务器", SERVERS, self.settings.values["server"], self._set_server)
+        choice("speaker", "音声", SPEAKERS, self.settings.values["speaker"], self._set_speaker)
         choice("rate", "识别频率（调低省 CPU，提示会晚一点）", [(f"每秒 {rate} 次" + ("（默认）" if rate == FULL else ""), rate) for rate in RATES], self.rate, self._set_rate)
         menu.addSeparator()
         self.move_item = toggle("moving", "移动位置（拖完再点一次）", False, self._set_moving)
@@ -576,6 +578,19 @@ class Program:
         self.settings.values["party"] = whose
         self.settings.save()
         self._watch()
+
+    @staticmethod
+    def _spoken_by(speaker: str) -> list[Path]:
+        """Where its calls are; what it does not have is spoken by the usual voice."""
+        return [*([ASSETS / f"voice_{speaker}"] if speaker != "standard" else []), ASSETS / "voice", DATA / "voice"]
+
+    def _set_speaker(self, speaker: str) -> None:
+        self.settings.values["speaker"] = speaker
+        self.settings.save()
+        self.voice.folders = self._spoken_by(speaker)
+        self._prepare_voice()
+        self.listen("准备抬血")                      # so that one hears at once who it is
+        self.log(f"speaker: {speaker}")
 
     def _set_server(self, server: str) -> None:
         self.settings.values["server"] = server

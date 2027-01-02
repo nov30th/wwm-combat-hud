@@ -1,7 +1,8 @@
 """Developer tool: make the voice files that are still missing, bring all of them to the same loudness and cut the
 silence around the words.
 
-    python tools/make_voice.py
+    python tools/make_voice.py          only what is missing
+    python tools/make_voice.py all      the others too
 """
 
 from __future__ import annotations
@@ -87,15 +88,21 @@ if __name__ == "__main__":
     from wwmhud.voice import FIXED, file_name, synthesise
 
     folder = ROOT / "assets" / "voice"
-    phrases = list(dict.fromkeys(FIXED + PromptBook(ROOT / "assets" / "prompts.json").phrases()))
-    synthesise([p for p in phrases if not (folder / file_name(p)).exists()], folder)
+    book = PromptBook(ROOT / "assets" / "prompts.json", ROOT / "assets" / "english.json")
+    book.speak(True)                                # with the bosses that only the global server has so far
+    phrases = list(dict.fromkeys(FIXED + book.phrases()))
+    new = [p for p in phrases if not (folder / file_name(p)).exists()]
+    synthesise(new, folder)
     levels = []
-    for phrase in phrases:
+    for phrase in phrases if "all" in sys.argv[1:] else new:             # what is finished already would only lose by it
         before = loudness(folder / file_name(phrase))
         length, after = finish(folder / file_name(phrase))
         levels.append((before, after))
         print(f"{phrase}  {length:.2f} s  {before:.1f} -> {after:.1f} dB")
+    if not levels:
+        sys.exit("nothing was missing")
     print("spread before %.1f, after %.1f dB" % tuple(max(v) - min(v) for v in zip(*levels)))
-    shape, one = _load(folder / file_name("一"))
-    for number in "二三":                             # they come one second apart, so every difference is heard
-        print(f"{number}  {match(folder / file_name(number), heard(one, shape.framerate)):+.1f} dB to be heard like 一")
+    if "all" in sys.argv[1:] or {"一", "二", "三"} & set(new):
+        shape, one = _load(folder / file_name("一"))
+        for number in "二三":                             # they come one second apart, so every difference is heard
+            print(f"{number}  {match(folder / file_name(number), heard(one, shape.framerate)):+.1f} dB to be heard like 一")

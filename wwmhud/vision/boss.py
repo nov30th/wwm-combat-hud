@@ -14,6 +14,7 @@ BAR_WIDTH = 1366
 LEFT, MIDDLE = range(116, 143), range(100, 120)     # where the bar starts and its middle row; it sways with the camera
 SURE = 0.75                                         # real bars reach 0.94 and more, scenery stays below 0.5
 EMPTY = 8                                           # an empty stamina bar still shows its mark, 4 to 7 pixels wide
+EMBLEM = slice(644, 728)                            # 天禄 wears a round badge over the middle of both bars
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ class BossReader:
         shield = _gold(rows(-6, 7)).mean() > 0.08                  # it shrinks towards the middle
         health = None
         if not locked and not shield:
-            row = _red(rows(-3, 4)).mean(axis=0) > 0.5
+            row = _under_badge(_red(rows(-3, 4)).mean(axis=0) > 0.5)
             # some bosses have two bars side by side, and one of them empties towards the left
             health = min(1.0, (_length(row, 12) or int(row.sum())) / BAR_WIDTH)
 
@@ -94,7 +95,7 @@ class BossReader:
         glow = bar[:, 40:260]
         warm = (glow[..., 1] - glow[..., 0] >= 12) & (glow[..., 2] - glow[..., 1] >= 20) & (glow[..., 2] > 85)
         cool = (bar.min(axis=2) > 95) & (bar[..., 0] >= bar[..., 2] - 12)
-        n = _length(cool.mean(axis=0) > 0.5, 10)
+        n = _length(_under_badge(cool.mean(axis=0) > 0.5), 10)
         # with one or two percent left, or hardly any health, the empty track glows the same way
         exhausted = not locked and bool(warm.any(axis=0).mean() > 0.70) and n <= EMPTY
         stamina = None if locked else 0.0 if exhausted else min(1.0, n / BAR_WIDTH)
@@ -114,6 +115,13 @@ def _rope(f: np.ndarray) -> np.ndarray:
 def _gold(f: np.ndarray) -> np.ndarray:
     b, g, r = f[..., 0], f[..., 1], f[..., 2]
     return (r > 200) & (g > 180) & (b > 130) & (r - b > 25)
+
+
+def _under_badge(on: np.ndarray) -> np.ndarray:
+    """A bar that goes on behind the badge is full under it as well."""
+    if on[EMBLEM.stop : EMBLEM.stop + 12].mean() > 0.7 and on[EMBLEM.start - 12 : EMBLEM.start].mean() > 0.7:
+        on[EMBLEM] = True
+    return on
 
 
 def _length(on: np.ndarray, bridge: int) -> int:

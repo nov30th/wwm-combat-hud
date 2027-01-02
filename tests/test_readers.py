@@ -239,6 +239,29 @@ def test_a_bar_wrapped_in_ropes_says_nothing_about_the_stamina(reader, name):
     assert b.locked and b.stamina is None and not b.exhausted
 
 
+def test_the_badge_in_the_middle_does_not_end_the_bars(reader):
+    """天禄 wears one until half of his health is gone; it was read as 48 percent all the time."""
+    b = reader.boss.read(frame("boss_badge"))
+    assert b.health == pytest.approx(0.57, abs=0.02) and b.stamina == pytest.approx(0.88, abs=0.02) and not b.exhausted
+
+
+@pytest.mark.parametrize("percent", [54, 83])
+def test_the_light_left_in_the_lamp(percent):
+    from wwmhud.vision import lamp
+
+    assert lamp.read(frame(f"lamp_{percent}")) == pytest.approx(percent / 100, abs=0.03)
+
+
+def test_scenery_and_other_rows_are_no_lamp():
+    from wwmhud.vision import lamp
+
+    for name in ("boss_flowers", "boss_kite", "boss_red_curtain", "skills_fan_ready", "party_marked5"):
+        picture = frame(name)
+        for x in range(0, max(1, picture.shape[1] - 700), 90):
+            for y in range(0, max(1, picture.shape[0] - 140), 50):
+                assert lamp.read(picture[y : y + 140, x : x + 700]) is None or picture[y : y + 140, x : x + 700].shape[:2] != (140, 700)
+
+
 def test_a_golden_shield_over_the_health_bar_is_still_a_boss(reader):
     b = reader.boss.read(frame("boss_shield"))
     assert b is not None and b.health is None and not b.locked and not b.exhausted
@@ -468,3 +491,59 @@ def test_a_marker_of_the_game_behind_the_words_is_noticed(reader, height):
     f[60 : 60 + mark.shape[0], 700 : 700 + mark.shape[1]] = mark
     assert marked(f)
     assert not any(marked(frame(n)) for n in ("prompt_red", "prompt_burning", "prompt_none"))
+
+
+def in_a_row(picture):
+    """The same skills the other way the game can show them: a row of smaller tiles, two more above it, the keys below."""
+    from wwmhud.layout import LABELS, ROW, ROW_KEYS, ROW_SIZE, SLOTS
+
+    out = picture.copy()
+    out[210:720, 120:660] = cv2.GaussianBlur(picture[600:720, 60:200], (0, 0), 9).mean(axis=(0, 1))
+    size = round(120 * ROW_SIZE)
+    diamond = np.abs(np.mgrid[0:size, 0:size] - (size - 1) / 2).sum(0) < 82 * ROW_SIZE
+    tiles = {**{name: (place, name) for name, place in ROW.items()}, "light": ((267, 477), "TAB"), "heavy": ((396, 477), "TAB")}
+    for (x, y), name in tiles.values():
+        a, b = SLOTS[name]
+        small = cv2.resize(picture[b - 60 : b + 60, a - 60 : a + 60], (size, size), interpolation=cv2.INTER_AREA)
+        out[y - size // 2 : y - size // 2 + size, x - size // 2 : x - size // 2 + size][diamond] = small[diamond]
+    for name in ("Q", "E"):
+        a, b = LABELS[name]
+        out[ROW_KEYS - 24 : ROW_KEYS + 24, ROW[name][0] - 36 : ROW[name][0] + 36] = picture[b - 24 : b + 24, a - 36 : a + 36]
+    return out
+
+
+@pytest.mark.parametrize("name", ["skills_fan_ready", "skills_fan_q7_flute24", "skills_umbrella_q28", "skills_sword_again", "skills_spear", "skills_sword_beside_fan"])
+def test_skills_in_a_row_read_like_the_cross(name):
+    picture = frame(name)
+    cross = HudReader(ROOT / "assets").slots.read(picture)
+    slots, row = HudReader(ROOT / "assets").slots, in_a_row(picture)
+    seen = [slots.read(row) for _ in range(40)]
+    assert not any(s.visible and s.sure for s in seen[:25]) and seen[-1].visible and seen[-1].sure and slots.in_row
+    last = seen[-1]
+    assert float(last.hand @ cross.hand) > 0.97
+    for key in ("Q", "E", "1", "2", "3", "4"):
+        a, b = last.slots[key], cross.slots[key]
+        assert (a.state, a.again, a.number and a.number.value) == (b.state, b.again, b.number and b.number.value), key
+        if a.state == "ready" and key in "QE":
+            assert float(a.drawing @ b.drawing) > 0.97
+    assert all(np.array_equal(last.labels[key], cross.labels[key]) for key in ("Q", "E"))
+    again = [slots.read(picture) for _ in range(25)]                     # and back, when the setting is changed
+    assert not slots.in_row and again[-1].slots["E"].state == cross.slots["E"].state
+
+
+def test_nobody_with_the_cross_is_taken_for_one_with_the_row():
+    slots = HudReader(ROOT / "assets").slots
+    for picture in ["skills_fan_ready"] * 20 + ["skills_hidden"] * 90 + ["skills_loading_screen"] * 90 + ["skills_swapping"] * 90 + ["skills_umbrella_q28"]:
+        seen = slots.read(frame(picture))
+        assert not slots.in_row, picture
+    assert seen.visible and seen.slots["Q"].number.value == 28
+
+
+def test_a_red_drawing_counts_on_a_darker_tile_too():
+    """Seen with one style: the paper of its second press is at 145 instead of 180 and more."""
+    picture = frame("skills_sword_again")
+    dim = np.clip(picture.astype(np.float32) * 0.78, 0, 255).astype(np.uint8)
+    dim[517:637, 411:531] = picture[517:637, 411:531]                    # the tile for swapping as it was
+    slot = HudReader(ROOT / "assets").slots.read(dim).slots["E"]
+    assert slot.state == "ready" and slot.again
+

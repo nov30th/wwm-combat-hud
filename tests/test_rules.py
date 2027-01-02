@@ -355,6 +355,7 @@ def test_a_few_percent_left_is_close_to_a_break_but_not_a_break(tracker, monkeyp
     from wwmhud.vision.boss import BossReading
 
     monkeypatch.setattr(Tracker, "_healer", property(lambda self: True))
+    monkeypatch.setattr(Tracker, "_throws", property(lambda self: True))
     said = []
     for i in range(30 * 15):
         t = 100 + i / 15
@@ -403,6 +404,7 @@ def test_ropes_and_a_vanished_bar_take_the_warning_back(tracker, monkeypatch):
 def test_the_umbrella_is_counted_through_the_whole_break(tracker, monkeypatch):
     """Twelve seconds with a full throw; put it up again when the tenth hit has landed, not in the middle."""
     monkeypatch.setattr(type(tracker), "_healer", property(lambda self: True))
+    monkeypatch.setattr(type(tracker), "_throws", property(lambda self: True))
     bars(tracker, 100, 1, stamina=0.1)
     empty = {"stamina": 0.0, "exhausted": True}
     shown, said = bars(tracker, 101, 2, full=True, **empty)
@@ -1198,15 +1200,15 @@ def test_with_the_skills_closed_the_bombs_sound_the_same(tracker, cast):
 
 
 @pytest.mark.parametrize("areas,expected", [
-    ({"strip", "alert", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2}),
-    ({"alert", "party", "next"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2}),
-    ({"strip", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 3, "boss": 2, "party": 2, "meter": 80, "field": 0}),
-    ({"strip", "alert", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2}),
-    ({"alert"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2}),
-    ({"strip"}, {"skills": 1, "buffs": 2, "prompt": 0, "boss": 6, "party": 10, "meter": 0, "field": 0}),
-    ({"next"}, {"skills": 6, "buffs": 0, "prompt": 3, "boss": 2, "party": 10, "meter": 0, "field": 0}),
-    ({"party"}, {"skills": 6, "buffs": 0, "prompt": 0, "boss": 6, "party": 2, "meter": 80, "field": 0}),
-    (set(), dict.fromkeys(("skills", "buffs", "prompt", "boss", "party", "meter", "field"), 0)),
+    ({"strip", "alert", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2, "lamp": 0}),
+    ({"alert", "party", "next"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 2, "meter": 80, "field": 2, "lamp": 0}),
+    ({"strip", "party", "next"}, {"skills": 1, "buffs": 2, "prompt": 3, "boss": 2, "party": 2, "meter": 80, "field": 0, "lamp": 0}),
+    ({"strip", "alert", "next"}, {"skills": 1, "buffs": 2, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2, "lamp": 0}),
+    ({"alert"}, {"skills": 6, "buffs": 6, "prompt": 1, "boss": 2, "party": 3, "meter": 80, "field": 2, "lamp": 0}),
+    ({"strip"}, {"skills": 1, "buffs": 2, "prompt": 0, "boss": 6, "party": 10, "meter": 0, "field": 0, "lamp": 0}),
+    ({"next"}, {"skills": 6, "buffs": 0, "prompt": 3, "boss": 2, "party": 10, "meter": 0, "field": 0, "lamp": 0}),
+    ({"party"}, {"skills": 6, "buffs": 0, "prompt": 0, "boss": 6, "party": 2, "meter": 80, "field": 0, "lamp": 0}),
+    (set(), dict.fromkeys(("skills", "buffs", "prompt", "boss", "party", "meter", "field", "lamp"), 0)),
 ])
 def test_how_often_each_part_is_read(tracker, areas, expected):
     fight(tracker, [], 2)                                                # a healer with the fan in hand
@@ -1224,8 +1226,9 @@ def test_with_only_the_skills_open_the_party_is_still_looked_at(tracker):
     assert tracker._healer and circle(at_age(scenes, 4)).good and not circle(at_age(scenes, 9)).good
 
 
-def test_what_is_closed_says_nothing_and_what_is_opened_again_catches_up(tracker):
+def test_what_is_closed_says_nothing_and_what_is_opened_again_catches_up(tracker, monkeypatch):
     """Without the umbrella for so long that the reminder is due while nobody can hear it."""
+    monkeypatch.setattr(type(tracker), "_throws", property(lambda self: True))
     def play(seconds, start):
         said = []
         for i in range(int(seconds * 15)):
@@ -1609,3 +1612,94 @@ def test_three_charges_hurt_even_when_they_are_blocked(tracker):
 def test_who_holds_the_silk_is_still_told_to_stand_still(tracker):
     said, _ = fight(tracker, [(1, *CHARGES)], 30, role="damage", hand="skills_spear")
     assert "绷直别动" in [w for _, w in said] and "抬血" not in [w for _, w in said]
+
+
+@pytest.mark.parametrize("line,kind,call", [
+    ("无法卸势，注意躲避！", "dodge", "躲开"), ("不可卸势！快躲开！", "dodge", "躲开"), ("无法卸势！跳跃躲避！", "jump", "跳"), ("该攻击无法卸势！", "dodge", "别卸 躲开"),
+    ("无法躲避，注意治疗！", "heal", "治疗"), ("无法躲避和卸势！", "dodge", "别卸 躲开"), ("无法通过卸势化解，注意躲避！", "dodge", "躲开"), ("快速击破护盾，否则无法躲避！", "attack", "快打"), ("特别注意躲避！", "dodge", "躲开"), ("无法躲避或卸势！", "dodge", "别卸 躲开"), ("不可闪避和卸势，注意治疗！", "heal", "治疗"),
+    ("若无法卸势，将被击飞！", "parry", "卸势"), ("不能卸势则全员倒地！", "parry", "卸势"), ("无法卸势将会受到重创！", "parry", "卸势"), ("不能打断则团灭！", "attack", "打断"),
+    ("该攻击无法卸势并将会击飞玩家！", "dodge", "别卸 躲开"), ("此招不可卸势且会被击飞！", "dodge", "别卸 躲开"), ("无法卸势的攻击将会来临！", "dodge", "别卸 躲开"),
+    ("This attack cannot be deflected and will stun you! Roll away!", "dodge", "别卸 躲开"), ("The boss will use an attack that cannot be deflected!", "dodge", "别卸 躲开"), ("If you cannot deflect, you will be stunned!", "parry", "卸势"),
+    ("集合分散伤害！", "move", "集合"), ("摧毁分散的阵眼！", "attack", "快打"), ("躲避分散的落石！", "dodge", "躲开"), ("全员分散！", "move", "分散"), ("迅速散开！", "move", "分散"), ("注意卸势反击！", "parry", "卸势"), ("Cannot Deflect! Dodge or Jump!", "jump", "跳"), ("Can't be deflected!", "dodge", "别卸 躲开")])
+def test_what_a_prompt_forbids_is_not_called(line, kind, call):
+    """Up to 0.4.0 an unknown boss whose prompt said "cannot be deflected" was answered with "deflect"."""
+    meaning = BOOK.explain("没见过的招", line, 0.95)
+    assert (meaning.kind, meaning.call) == (kind, call) and "卸势" not in meaning.say.replace(call, "") or kind == "parry"
+
+
+def swap_through(tracker, *pictures, start=100.0, each=1.5):
+    """Holds the weapons of these pictures one after the other."""
+    import cv2
+
+    from wwmhud.reader import HudReader
+
+    root = Path(__file__).resolve().parent.parent
+    slots = HudReader(root / "assets").slots
+    read = [slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{p}.png"))) for p in pictures]
+    for i in range(int(len(read) * each * 30)):
+        t = start + i / 30
+        tracker.update(reading(t, skills=read[int(i / 30 / each)], party=raid() if i % 2 else None))
+    tracker.take_sounds()
+    return start + len(read) * each
+
+
+FAN_AND_SWORD = ("skills_fan_beside_sword", "skills_sword_beside_fan") * 2
+FAN_AND_UMBRELLA = ("skills_fan_ready", "skills_umbrella_q28") * 2
+
+
+@pytest.mark.parametrize("pictures,roles,call", [
+    (FAN_AND_SWORD, ["", "fan"], "气竭"),             # up to 0.4.0 the sword was taken for the umbrella, because a fan is beside it
+    (FAN_AND_UMBRELLA, ["fan", "umbrella"], "丢伞"),
+])
+def test_only_who_has_the_umbrella_is_told_to_throw_it(tracker, pictures, roles, call):
+    t = swap_through(tracker, *pictures)
+    assert sorted(h.role for h in tracker.hands) == roles and tracker._healer
+    shown, said = bars(tracker, t, 3, stamina=0.0, exhausted=True)
+    assert shown[-1] == call and said == [call]
+    after = []                                       # and nobody asks for it to be put up again
+    for i in range(40 * 15):
+        now = t + 20 + i / 15
+        tracker.hud_seen = tracker.buffs_seen_at = now
+        tracker.update(reading(now, boss=BossReading(0.5, 0.9, False), boss_read=True))
+        after += [w for _, w in tracker.take_sounds()]
+    assert ("补伞" in after) == (call == "丢伞")
+
+
+def test_an_umbrella_is_known_at_once_when_the_program_starts_in_a_fight(tracker):
+    """Its Q may be cooling down for half a minute. The E belongs to three styles, but only one of them heals."""
+    t = swap_through(tracker, "skills_umbrella_q28", each=1.0)
+    assert not tracker._throws or any(m.me and m.role == "healer" for m in tracker.members)
+    assert tracker._throws and bars(tracker, t, 2, stamina=0.0, exhausted=True)[0][-1] == "丢伞"
+
+
+def test_a_weapon_that_is_exchanged_in_the_menu_is_known_anew(tracker):
+    """Beside the fan nothing else shows it: the tile for swapping looks the same with an umbrella and with a sword in hand."""
+    t = swap_through(tracker, *FAN_AND_UMBRELLA)
+    assert tracker._throws
+    t = swap_through(tracker, *FAN_AND_SWORD, start=t + 20)
+    assert not tracker._throws and bars(tracker, t, 2, stamina=0.0, exhausted=True)[0][-1] == "气竭"
+    swap_through(tracker, *FAN_AND_UMBRELLA, start=t + 30)
+    assert tracker._throws
+
+
+def test_with_few_pictures_a_second_one_look_at_a_weapon_has_to_do(tracker):
+    """Five a second and a weapon held for a second: that is all there is to see of it."""
+    import cv2
+
+    from wwmhud.reader import HudReader
+
+    root = Path(__file__).resolve().parent.parent
+    slots = HudReader(root / "assets").slots
+    tracker.step = slots.step = 4
+    read = [slots.read(cv2.imread(str(root / "tests" / "fixtures" / f"{p}.png"))) for p in FAN_AND_UMBRELLA]
+    for i in range(len(read) * 5):
+        tracker.update(reading(100 + i / 5, skills=read[i // 5], party=raid()))
+    assert sorted(h.role for h in tracker.hands) == ["fan", "umbrella"] and tracker._throws
+
+
+def test_the_fan_is_known_beside_any_weapon(tracker):
+    swap_through(tracker, *FAN_AND_SWORD)
+    fan = next(h for h in tracker.hands if h.role == "fan")
+    sword = next(h for h in tracker.hands if h is not fan)
+    assert fan.proof["fan"] >= 3 and sword.proof["fan"] == sword.proof["umbrella"] == 0
+    assert fan.skills["Q"].second_picture is not None and sword.skills["Q"].second_picture is None      # the second press of the fan's Q

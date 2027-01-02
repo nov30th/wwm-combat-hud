@@ -38,6 +38,7 @@ PROMPT = Region(1400, 280, 1040, 520, 0.5, 0.0)
 BOSS = Region(1100, 0, 1840, 300, 0.5, 0.0)
 PARTY = Region(160, 1320, 760, 760, 0.0, 1.0)
 METER = Region(3270, 310, 540, 540, 1.0, 0.0)
+LAMP = Region(60, 1120, 700, 140, 0.0, 0.5)           # a row that only the fight with 天禄 has
 FIELD = Region(480, 240, 2880, 1080, 0.5, 0.5, 2)     # the scene itself, only while something in it has to be found
 
 REGIONS: dict[str, Region] = {
@@ -47,6 +48,7 @@ REGIONS: dict[str, Region] = {
     "boss": BOSS,
     "party": PARTY,
     "meter": METER,
+    "lamp": LAMP,
     "field": FIELD,
 }
 
@@ -61,6 +63,9 @@ SLOTS: dict[str, tuple[int, int]] = {
     "3": (848, 188),
     "4": (732, 303),
 }
+# The game can also show the weapon's skills in a row of smaller tiles, with the two charges above it and the keys below.
+ROW: dict[str, tuple[int, int]] = {"Q": (200, 603), "E": (333, 603), "TAB": (465, 603)}
+ROW_SIZE, ROW_KEYS = 0.72, 682
 # The dungeon's own ability sometimes shows left of the cluster, outside SKILLS on x.
 DEW_X = (756, 790, 823, 857, 891)
 DEW_Y = 546

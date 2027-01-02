@@ -7,6 +7,7 @@ window is found by matching process ids from a system-wide process list.
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 import time
 from ctypes import wintypes as w
@@ -20,8 +21,24 @@ from .layout import REGIONS
 
 GAME_EXES = ("yysls.exe", "wwm.exe")
 INTERVAL_MS = 33
+FULL = 30                                   # pictures a second, as many as that interval gives
+RATES = (30, 15, 10, 5, 2)                  # what the player can choose from
+
+
+def windows_build() -> int:
+    """A program that somebody has set to a compatibility mode is given the number of an old Windows. The second one comes from
+    a system file: always true, but only the first build of its family, 26100 for all that is newer."""
+    version = sys.getwindowsversion()
+    return max(version.build, version.platform_version[2])
+
+
+BUILD = windows_build()
+OLDEST = 18362                              # Windows 10 1903: before that no program may take pictures of a window this way
+WINDOWS_11 = 22000                          # the first build of it; before that it is Windows 10
+PACED = 26100                               # Windows 11 24H2, the first that sends fewer pictures when it is asked to
+SINCE = {"cursor_capture": 19041, "draw_border": 20348, "minimum_update_interval": PACED}       # the build that brought each of them
 # These are cut out of the pictures between those that carry the rest, so that no picture has to carry everything.
-LATER = {"buffs": 1, "party": 1, "meter": 1}
+LATER = {"buffs": 1, "party": 1, "meter": 1, "lamp": 1}
 Rect = tuple[int, int, int, int]            # left, top, width, height in screen pixels
 
 _user = ctypes.WinDLL("user32", use_last_error=True)
@@ -162,6 +179,18 @@ def cut_regions(frame: np.ndarray, area: Rect, wanted: set[str] | None = None) -
     return out
 
 
+def between(rate: int) -> int:
+    """Milliseconds from one picture to the next."""
+    return INTERVAL_MS if rate >= FULL else round(1000 / max(rate, 1))
+
+
+def wishes(build: int, interval: int = INTERVAL_MS) -> dict[str, bool | int | None]:
+    """What the capture library is asked for: no mouse pointer, no yellow frame round the game, and not every picture. Only for
+    as much of it as this Windows knows, because asked for anything else the library gives no picture at all."""
+    wanted = {"cursor_capture": False, "draw_border": False, "minimum_update_interval": interval}
+    return {name: wish if build >= SINCE[name] else None for name, wish in wanted.items()}
+
+
 @dataclass
 class Shot:
     t: float
@@ -173,8 +202,10 @@ class Capture:
 
     A window that worked before is never given up: loading screens are black or freeze for many seconds."""
 
-    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print, paces: Callable[[], dict[str, int]] = lambda: {"skills": 1, "prompt": 1}):
+    def __init__(self, on_shot: Callable[[Shot], None], whole_screen: bool = False, log: Callable[[str], None] = print, paces: Callable[[], dict[str, int]] = lambda: {"skills": 1, "prompt": 1}, build: int = BUILD, rate: int = FULL):
         self.on_shot = on_shot
+        self.build = build                   # of Windows
+        self.rate = rate                     # pictures a second
         self.paces = paces                   # in how many shots each part is wanted once, see Tracker.paces
         self.whole_screen = whole_screen
         self.log = log
@@ -193,6 +224,7 @@ class Capture:
         self._retry_at = 0.0
         self._other_in_front = False
         self._stop = threading.Event()
+        self._let_go = threading.Event()             # of a picture that is held, see _hold
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._watch, name="capture-watch", daemon=True)
 
@@ -209,6 +241,11 @@ class Capture:
         if self.mode == "monitor" and not self.whole_screen and self._other_in_front:
             return False
         return self.whole_screen or self.area is None or not covered(self._hwnd, self.area)
+
+    def set_rate(self, rate: int) -> None:
+        """Windows is told at the start of a capture how often it is to send a picture, so it begins anew."""
+        self.rate = rate
+        self._end_session()
 
     def restart(self, whole_screen: bool) -> None:
         self.whole_screen = whole_screen
@@ -290,41 +327,66 @@ class Capture:
         from windows_capture import WindowsCapture
 
         session = WindowsCapture(
-            cursor_capture=False,
-            draw_border=False,
-            minimum_update_interval=INTERVAL_MS,
+            **wishes(self.build, between(self.rate)),
             monitor_index=None if hwnd else (monitor or 0) + 1,
             window_hwnd=hwnd,
         )
         self.mode = "window" if hwnd else "monitor"
         self._started = self._last_frame = time.monotonic()
         self._last_bright = self._started
+        self._let_go.clear()
 
         @session.event
         def on_frame_arrived(frame, control) -> None:  # noqa: ANN001
             self._frame(frame.frame_buffer, hwnd, monitor)
+            if self.build < PACED:
+                self._hold()
 
         @session.event
         def on_closed() -> None:
             self._control = None
 
-        with self._lock:
-            self._control = session.start_free_threaded()
+        try:
+            with self._lock:
+                self._control = session.start_free_threaded()
+        except Exception as error:  # noqa: BLE001
+            if not OLDEST < self.build < PACED:
+                raise
+            # an older Windows that has less than its number says: a picture with a frame is better than none
+            self.log(f"refused ({error}), asking for nothing but pictures")
+            build, self.build = self.build, OLDEST
+            try:
+                return self._begin(hwnd, monitor)
+            finally:
+                self.build = build                   # the reason may have been another and be gone the next time
         self.log(f"capturing the {'game window' if hwnd else f'monitor {(monitor or 0) + 1}'}, picture area {self.area}")
 
     def _end_session(self) -> None:
         with self._lock:
             control, self._control = self._control, None
+        self._let_go.set()
         if control is not None:
             try:
                 control.stop()
             except Exception as error:  # noqa: BLE001
                 self.log(f"capture stop: {error}")
 
+    def _every(self, every: int) -> int:
+        """What is read in every second of thirty pictures is read in each of fifteen: fewer pictures come, and as many of them
+        as before carry it, until there are no more to be had."""
+        return max(1, round(every * self.rate / FULL))
+
+    def _hold(self) -> None:
+        """An older Windows sends every picture the game draws, and each one is fetched from the graphics card before anybody
+        knows whether it is wanted. There is room for one only: while it is held no other is made, and the next is a fresh one."""
+        rest = self._last_frame + between(self.rate) / 1000 * 0.8 - time.monotonic()
+        if rest > 0:
+            self._let_go.wait(rest)                  # nobody has to wait for that when the capture ends
+
     def _frame(self, buffer: np.ndarray, hwnd: int | None, monitor: int | None) -> None:
         now = time.monotonic()
         # the library treats the interval as a hint; at 240 Hz it may still deliver more
-        if now - self._last_frame < INTERVAL_MS / 1000 * 0.8 or self.area is None:
+        if now - self._last_frame < between(self.rate) / 1000 * 0.8 or self.area is None:
             return
         if hwnd is None and not self.whole_screen and self._other_in_front:
             self._last_frame = now
@@ -339,7 +401,7 @@ class Capture:
             mx, my, _, _ = monitors()[monitor or 0]
             area = (x - mx, y - my, width, height)
         self._count += 1
-        wanted = {name for name, every in self.paces().items() if every and (self._count - LATER.get(name, 0)) % every == 0}
+        wanted = {name for name, every in self.paces().items() if every and (self._count - LATER.get(name, 0)) % self._every(every) == 0}
         if not wanted:
             self.frames += 1
             return

@@ -121,6 +121,62 @@ def test_countdown_follows_the_line_whatever_its_speed(length):
     assert left == pytest.approx(length * 0.98 - 1.15, abs=0.15 + length * 0.02)
 
 
+@pytest.mark.parametrize("step", [0.05, 0.2])
+@pytest.mark.parametrize("back", [0.0, 0.6])
+@pytest.mark.parametrize("known", [True, False])
+def test_fire_over_the_line_does_not_move_the_countdown(known, back, step):
+    """As seen with Hheng Blade: the boss burns behind its own line, 0.22 is read for two seconds, then the whole line again, at
+    once or bit by bit. It was taken for a line that suddenly hurries, and the next step was called 1.3 s too early."""
+    k, whole, noise = BannerTracker(), 7.8, np.random.default_rng(2)
+    for i in range(round(7.6 / step)):
+        t = i * step
+        reach = 0.02 + t / whole
+        if 3.0 <= t < 5.0:
+            reach = 0.22 + noise.uniform(-0.01, 0.02)
+        elif 5.0 <= t < 5.0 + back:
+            reach = 0.22 + (reach - 0.22) * (t - 5.0) / back
+        k.update(banner(reach + noise.uniform(-0.004, 0.004), 1), t)
+        if known and i == 0:
+            k.current.remembered = whole
+        if t > 1.5:
+            assert k.current.hit_at == pytest.approx(0.98 * whole, abs=0.4), round(t, 2)
+
+
+@pytest.mark.parametrize("step", [0.05, 0.2])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_line_that_stands_still_and_then_jumps_is_not_in_a_hurry(known, step):
+    """Something covers only what comes from now on. The time may slip then, but the attack is never called too early."""
+    k, whole = BannerTracker(), 7.8
+    for i in range(round(7.4 / step)):
+        t = i * step
+        reach = 0.02 + t / whole
+        k.update(banner(0.02 + 3.0 / whole if 3.0 <= t < 4.6 else reach, 1), t)
+        if known and i == 0:
+            k.current.remembered = whole
+        if t > 1.5:
+            assert k.current.hit_at > 0.98 * whole - 0.4, round(t, 2)
+    assert k.current.hit_at == pytest.approx(0.98 * whole, abs=0.3)
+
+
+def test_one_short_reading_does_not_stop_the_measuring():
+    """The line runs slower than last time, and a spark cuts it off for a moment."""
+    k = BannerTracker()
+    for i in range(70):
+        t = i * 0.05
+        k.update(banner(0.1 if i == 30 else 0.02 + t / 9.0, 1), t)
+        if i == 0:
+            k.current.remembered = 6.0
+    assert k.current.hit_at == pytest.approx(0.98 * 9.0, abs=0.3)
+
+
+def test_countdown_follows_a_line_that_slows_down():
+    k, reach = BannerTracker(), 0.02
+    for i in range(80):
+        reach += 0.05 / (4 if i < 30 else 10)
+        k.update(banner(reach, 1), i * 0.05)
+    assert k.current.status(79 * 0.05)[1] == pytest.approx((1 - reach) * 10, abs=0.5)
+
+
 def test_countdown_follows_a_change_of_speed():
     k, reach = BannerTracker(), 0.02
     for i in range(80):

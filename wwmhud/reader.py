@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .vision import lamp
 from .vision.boss import BossReader, BossReading
 from .vision.buffs import BuffReader, BuffReading
 from .vision.digits import DigitReader
@@ -31,6 +32,8 @@ class HudReading:
     meter: MeterReading | None = None
     dice: list[Dice] | None = None              # in the scene; None: not looked for
     beads: list[int] | None = None              # numbers on the bombs of 妙算, the same
+    lamp: float | None = None                   # light left in the lamp of 天禄; None: no such row, or not looked for
+    lamp_read: bool = False
     marked: bool = False                        # one of the game's markers lies behind the words of the prompt
     extras: dict = field(default_factory=dict)
 
@@ -63,6 +66,8 @@ class HudReader:
             out.boss, out.boss_read = self.boss.read(regions["boss"]), True
         if "meter" in regions:
             out.meter = self.meter.read(regions["meter"])
+        if "lamp" in regions:
+            out.lamp, out.lamp_read = lamp.read(regions["lamp"]), True
         if "field" in regions and look == "dice":
             out.dice = self.field.dice(regions["field"])
         elif "field" in regions and look == "beads":

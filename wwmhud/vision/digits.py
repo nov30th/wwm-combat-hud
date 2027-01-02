@@ -45,9 +45,16 @@ class DigitReader:
         best = int(errors.argmin())
         return self.labels[best] if errors[best] < MAX_GLYPH_ERROR else None
 
-    def read(self, patch: np.ndarray) -> Number | None:
-        """Read the number centred in a 120x120 slot patch (4K scale), or None."""
-        white = (darkest(patch) > WHITE).astype(np.uint8)
+    def read(self, patch: np.ndarray, soft: bool = False) -> Number | None:
+        """Read the number centred in a 120x120 slot patch (4K scale), or None. `soft` is for a picture that came as a video,
+        where the letters are no longer pure white."""
+        dark = darkest(patch)
+        limit = WHITE
+        if soft:
+            limit = 0.7 * float(dark[36:84, 24:96].max())
+            if limit < 110:
+                return None
+        white = (dark > limit).astype(np.uint8)
         count, labels, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=8)
         glyphs: list[tuple[int, int, int, str]] = []
         dots: list[int] = []

@@ -15,7 +15,9 @@ SOUNDS = ROOT / "assets" / "voice"
 
 
 def test_every_phrase_has_a_playable_file():
-    phrases = set(voice.FIXED) | set(PromptBook(ROOT / "assets" / "prompts.json").phrases())
+    book = PromptBook(ROOT / "assets" / "prompts.json", ROOT / "assets" / "english.json")
+    book.speak(True)
+    phrases = set(voice.FIXED) | set(book.phrases())
     source = (ROOT / "wwmhud" / "tracker.py").read_text(encoding="utf-8")
     phrases |= {p for p in re.findall(r'_say\("([^"]+)"', source)}
     for phrase in phrases:

@@ -67,6 +67,10 @@ class Panel(QWidget):
         self.private = on
         self._apply_privacy()
 
+    @property
+    def held(self) -> bool:
+        return self._grab is not None
+
     def set_moving(self, on: bool) -> None:
         self.moving = on
         self._apply_flags()

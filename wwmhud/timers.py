@@ -274,6 +274,9 @@ class Banner:
     early: float = 0.0                 # this attack strikes so long before its line is full
     last_seen: float = 0.0
     speed_known: bool = False
+    pace: float = 0.0                  # and how much of the line comes in a second
+    covered: float | None = None       # since when something has been lying over the end of the line
+    clear: float = 0.0                 # readings before this moment say nothing about its speed
     remembered: float | None = None    # wind-up of this same text last time
     begun: float | None = None         # when a long prompt appeared, which may be before it was first seen
     joined: bool = False               # it was seen from the start, or so it seemed, but had been running for a moment
@@ -320,26 +323,59 @@ class Banner:
         if self.remembered and self.remembered > 40:
             self._time_long(t)
             return
+        if self.speed_known and self._is_covered(t):
+            return
         # The first moments are a flash; after that the line moves evenly. Only recent points
         # count, so if the game ever changes speed the countdown follows within half a second.
-        pts = [(a, b) for a, b in self.points if a > max(t - 0.9, self.started + 0.15) and 0.02 < b < 0.985]
-        if len(pts) >= 4 and pts[-1][0] - pts[0][0] >= 0.20:
+        pts = [(a, b) for a, b in self.points if a > max(t - 0.9, self.started + 0.15) and a >= self.clear and 0.02 < b < 0.985]
+        if len(pts) >= 4 and pts[-1][0] - pts[0][0] >= (0.6 if self.clear else 0.20):
             a = np.array(pts[-24:])
-            slopes = [(a[j, 1] - a[i, 1]) / (a[j, 0] - a[i, 0]) for i in range(len(a)) for j in range(i + 1, len(a)) if a[j, 0] - a[i, 0] > 0.12]
-            if slopes:
-                speed = float(np.median(slopes))
-                low, high = np.percentile(slopes, [20, 80])
-                steady = high - low < 0.5 * speed or self.speed_known
+            speed, even = self._speed(a)
+            if speed is not None:
+                steady = even or self.speed_known
                 if speed > 0.02 and steady and self.remembered and abs(speed * self.remembered - 1) < 0.15:
                     # it runs as always: then its place is a steadier clock than its speed, a pixel or two per picture
-                    self.full_at, self.speed_known = float(np.median(a[:, 0] + self.remembered * (1 - a[:, 1]))), True
+                    self.full_at, self.pace, self.speed_known = float(np.median(a[:, 0] + self.remembered * (1 - a[:, 1]))), 1 / self.remembered, True
                     return
                 if speed > 0.02 and steady:
                     offset = float(np.median(a[:, 1] - speed * a[:, 0]))
-                    self.full_at, self.speed_known = (1.0 - offset) / speed, True
+                    self.full_at, self.pace, self.speed_known = (1.0 - offset) / speed, speed, True
                     return
         if not self.speed_known and self.remembered:
             self.full_at = self._expected(t)
+
+    @staticmethod
+    def _speed(a: np.ndarray) -> tuple[float | None, bool]:
+        """How much of the line came per second, and whether it came evenly."""
+        slopes = [(a[j, 1] - a[i, 1]) / (a[j, 0] - a[i, 0]) for i in range(len(a)) for j in range(i + 1, len(a)) if a[j, 0] - a[i, 0] > 0.12]
+        if not slopes:
+            return None, False
+        speed = float(np.median(slopes))
+        low, high = np.percentile(slopes, [20, 80])
+        return speed, bool(high - low < 0.5 * speed)
+
+    def _is_covered(self, t: float) -> bool:
+        """Fire and light over the line hide its end, and that only ever makes it look shorter. A line that goes back while it
+        grows is covered until it is as long as it should be by now; what is read meanwhile says nothing about the time."""
+        reach = self.points[-1][1]
+        in_place = reach > 1 - self.pace * (self.full_at - t) - 0.06
+        if self.covered is None:
+            at, before = self.points[-2] if len(self.points) > 1 else self.points[-1]
+            if reach - before > 0.08 + 3 * self.pace * (t - at):
+                self.clear = t                       # it had stood still behind something and comes out at once
+            if in_place or reach > max(b for a, b in self.points[-30:] if a > t - 0.9) - 0.04:
+                return False
+            self.covered = t
+        elif in_place:
+            self.covered, self.clear = None, t
+            return False
+        since = np.array([p for p in self.points[-45:] if p[0] >= max(self.covered, t - 1.5)])
+        if len(since) >= 7 and since[-1, 0] - since[0, 0] > 1.1:
+            speed, even = self._speed(since)
+            if even and 0.3 * self.pace < speed < 1.3 * self.pace:       # it was seen whole all the time, and the time was wrong
+                self.covered, self.clear = None, float(since[0, 0])
+                return False
+        return True
 
     def _time_long(self, t: float) -> None:
         """A minute or more: too slow to measure a speed, and read in steps worth more than half a second. So it is timed from

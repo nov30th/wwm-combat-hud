@@ -59,6 +59,28 @@ CIRCLE, AHEAD, NEAR = 2.5, 21.0, 10.0
 KEEP = 18.0
 KEEP_HURT = 12.0        # the same while half of them are hurt: cast now it is back soon after the hit, and until then it helps
 
+# What the game calls the arts a prompt may ask for. Each player has them on other keys, so the key is added.
+ARTS = {"roar": "狮吼", "fire": "神龙吐火"}
+# Some fights want more watched than the prompts. No two prompts of them are further apart than this.
+SAME_FIGHT = 90.0
+# The lamp in the fight with 天禄; when it is out the boss kills the group. One light gives it 15 points, and who has picked one
+# up cannot do it again for 20 s. In the groups that win, the healers fetch light all the time and the others when half is gone.
+LAMP_ROOM, LAMP_LOW, LAMP_OUT = 0.85, 0.5, 0.25
+LAMP_AGAIN = 25.0                                # so often the player is sent: the 20 s and the way there
+LIGHTING = 12.0                                  # so long after the dark everybody is bringing light anyway
+# A golden shield over the health of a boss, how long it stands, and what to do. Whoever brings 听梅点雪 down too fast gets it
+# while 五音正律 still runs: then the game never shows its own prompt, and two groups died without knowing of what.
+SHIELDS = {"听梅点雪": (45.0, "弹琴破盾", "三人去场边弹古琴，其他人打盾；数到零就团灭")}
+# What hits the group while it stands: so many seconds after it came, the same in every difficulty. Needed only when the prompt
+# that should tell it is hidden behind another one.
+GUQIN = "弹奏古琴快速击破护盾！"
+HIDDEN = (
+    (3.8, "dodge", "站两根光柱中间", "躲开光柱", "一排白光柱扫过全场，从空隙里过"), (8.2, "dodge", "第二排光柱", "再躲", "从另一边再来一排，还是站空隙里"),
+    (18.9, "dodge", "金刀来 让开", "让开金刀", "从琴师飞向弹琴的人，站在中间会死"), (21.8, "parry", "脚下红圈 卸势", "卸势", "红圈满了再等一下，白刀飞到身前才按"),
+    (36.3, "dodge", "金刀来 让开", "让开金刀", "从琴师飞向弹琴的人，站在中间会死"), (39.2, "parry", "脚下红圈 卸势", "卸势", "红圈满了再等一下，白刀飞到身前才按"),
+)
+WARN = 3.5                                      # so long before such a hit it is shown and spoken
+
 
 @dataclass
 class Cell:
@@ -163,12 +185,17 @@ class Scene:
         return self.party if whose == "all" else [self.own] if whose == "me" and self.own is not None else []
 
 
+PROVEN = 3                          # pictures of a weapon's own skills that settle what it is
+SAME_SKILL, OTHER_SKILL = 0.85, 0.70        # drawings of one skill are 0.94 and more alike, of two 0.60 at most
+
+
 class _Hand:
     def __init__(self, look: np.ndarray):
         self.look = look
         self.skills = {name: SkillTimer() for name in ("Q", "E")}
         self.last_held = -1e9
         self.role = ""
+        self.proof = {"fan": 0, "umbrella": 0, "": 0}        # pictures in which its own skills were those of the fan, of the umbrella, of neither
 
 
 class _Member:
@@ -191,11 +218,12 @@ class Tracker:
     def __init__(self, assets: Path, store: Path | None = None):
         self.store = store
         self.open = frozenset(AREAS)
+        self.step = 1                                       # what one picture counts as proof; more when fewer come in a second
         self.buff_info: dict[str, dict] = json.loads((assets / "buffs.json").read_text(encoding="utf-8"))
         ids = [i for i in self.buff_info if (assets / "buffs" / f"{i}.png").exists()]
         self.icon_ids = ids
         self.icon_shapes = [shape_of(_load(assets / "buffs" / f"{i}.png")) for i in ids]
-        self.book = PromptBook(assets / "prompts.json")
+        self.book = PromptBook(assets / "prompts.json", assets / "english.json")
         self.course = Course(assets / "orders.json")
         self._heard, self._updated = (0, ""), 0.0           # the last prompt the script was told of and how, see _in_order
         self._kept, self._kept_for = False, -1e9            # told to keep the circle, and for a hit at that time
@@ -211,6 +239,10 @@ class Tracker:
             for role, skills in (("fan", {"Q": ["fan_q"], "E": ["fan_e"]}), ("umbrella", {"Q": ["umbrella_q"], "E": ["umbrella_e_off", "umbrella_e_on"]}))
         }
         self.second_look = _load(assets / "skills" / "fan_q2.png")
+        # Any two weapons can be worn together, so each is known by what it does itself. Of thirteen styles nobody else has these
+        # drawings, but for the umbrella's E: that belongs to three of them.
+        self.looks = {role: {key: [drawing_of(p) for p in pictures] for key, pictures in skills.items()} for role, skills in self.first_pictures.items()}
+        self.looks["fan"]["Q"].append(drawing_of(self.second_look))
         self.hands: list[_Hand] = []
         self.held: _Hand | None = None
         self._new_hand: list[np.ndarray] = []
@@ -218,6 +250,15 @@ class Tracker:
         self.mystic: dict[tuple[int, str], SkillTimer] = {}
         clean = [_load_on_dark(p) for p in sorted((assets / "skills").glob("mystic_*.png"))]
         self.mystic_looks = [(drawing_of(p), p) for p in clean]      # live ones carry whatever lies behind them
+        self.arts = {name: drawing_of(_load(assets / "skills" / f"art_{name}.png")) for name in ARTS}
+        self.lamp: float | None = None
+        self._lamps: deque[float | None] = deque(maxlen=3)
+        self._lamp_out = False                              # it was said that it is nearly out
+        self._dark = -1e9                                   # when it did not burn yet, the last time
+        self._fight, self._fight_seen = "", -1e9            # the boss whose prompt was seen last, when it is one of those
+        self._shield_since: float | None = None
+        self._shield_seen, self._shield_told = 0, False
+        self._shield_hidden, self._hits_told = False, 0     # nobody has told the group of it; how many of its hits were spoken
         self.page = 0
         self.both_pages = False
         self.keys = Keys()                                  # of the slots; "<" marks the first page when both are shown
@@ -267,6 +308,11 @@ class Tracker:
         self._bomb_said, self._healed_for, self._dry, self._lit_at, self._dew_then = "", None, False, -1e9, 0.0
         self._marks, self._kept_free = 0, set()             # prompts with one of the game's markers behind their words
         self._load_memory()
+
+    def speak(self, english: bool) -> None:
+        """Which client the game is: the Chinese one, or the global one."""
+        self.book.speak(english)
+        self.banners.memory.update(self.book.windups())
 
     # ---- small memory between sessions: buff lengths and prompt wind-ups -------------------------
 
@@ -335,6 +381,10 @@ class Tracker:
                 if self._marks >= 5:                 # for the rest of this prompt: the call moves once and not back
                     self._kept_free.add(on.id)
         self._in_the_scene(r)
+        b = self.banners.current
+        if b is not None and b.id in self.meanings and self.meanings[b.id].sure:
+            self._fight, self._fight_seen = self.meanings[b.id].fight, r.t
+        self._light(r, bool(wanted["lamp"]))
         self._second_stage(r.t)
         self._in_order(r.t)
         self._voice(r.t)
@@ -372,7 +422,84 @@ class Tracker:
             "party": 2 if party else 3 if alert else 10 if strip or after else 0,
             "meter": 80 if party or alert and healer else 0,         # whom to revive first
             "field": {"dice": 2, "beads": 6}.get(look, 0) if alert else 0,
+            "lamp": 10 if alert and self._in_fight(self._updated) == "天禄" else 0,
         }
+
+    def _in_fight(self, t: float) -> str:
+        return self._fight if t - self._fight_seen < SAME_FIGHT else ""
+
+    def _light(self, r: HudReading, wanted: bool) -> None:
+        """How much light the lamp of 天禄 has left."""
+        if r.lamp_read and wanted:
+            self._lamps.append(r.lamp)
+        elif not wanted:
+            self._lamps.clear()
+        seen = sorted(x for x in self._lamps if x is not None)
+        self.lamp = seen[len(seen) // 2] if len(seen) > 1 else None
+        if not wanted or self.lamp is not None and self.lamp < 0.01:
+            self._dark = r.t
+
+    def _feeds(self, t: float) -> bool:
+        """It is the player's turn to fetch light."""
+        return self.lamp is not None and 0.01 <= self.lamp < (LAMP_ROOM if self._healer else LAMP_LOW) and t - self._dark > LIGHTING
+
+    def _answering(self, t: float) -> bool:
+        """A prompt of the boss, or what follows it, has to be dealt with first."""
+        b = self.banners.current
+        return self.follow is not None or b is not None and b.id in self.meanings and self.meanings[b.id].sure and b.status(t)[0] == "windup"
+
+    def _lamp_call(self, t: float) -> None:
+        """Sends the player for light whenever nothing else is going on, and tells everybody once when the lamp is nearly out.
+        Until it burns and when it is out the boss has a prompt of his own for it."""
+        if self.lamp is None or self.lamp > LAMP_OUT + 0.1:
+            self._lamp_out = False
+        if not self._feeds(t):
+            return
+        if self.lamp < LAMP_OUT and not self._lamp_out and not self._reacting(t):
+            self._lamp_out = True
+            self._say("灯快灭了", t, gap=8)
+        elif not self._answering(t):
+            self._say("去补灯", t, gap=LAMP_AGAIN)
+
+    def _shield(self, there: bool, t: float) -> None:
+        """Takes what the bar of the boss shows. One picture is no proof, neither for it nor against it."""
+        if self._in_fight(t) not in SHIELDS:
+            self._shield_since, self._shield_seen = None, 0
+            return
+        self._shield_seen = max(0, min(4, self._shield_seen + (1 if there else -1)))
+        if self._shield_seen == 4 and self._shield_since is None:
+            self._shield_since, self._shield_told, self._hits_told = t, False, 0
+            known = [self.meanings[b.id].text for b in (self.banners.current, self.banners.gone) if b is not None and b.id in self.meanings and t - b.last_seen < 10]
+            self._shield_hidden = GUQIN not in known
+        elif self._shield_seen == 0:
+            self._shield_since = None
+
+    def _shield_left(self, t: float) -> float | None:
+        if self._shield_since is None or self._in_fight(t) not in SHIELDS:
+            return None
+        return max(0.0, self._shield_since + SHIELDS[self._fight][0] - t)
+
+    def _shield_call(self, t: float) -> None:
+        """Said when the game does not say it, and once more when little time is left."""
+        left = self._shield_left(t)
+        if left is None or self._reacting(t):
+            return
+        if self._shield_hidden and not self._shield_told:
+            self._shield_told = True
+            self._say(SHIELDS[self._fight][1], t, gap=20)
+        elif 9 < left < 10:
+            self._say("快打", t, gap=20)
+        hit = self._hidden_hit(t)
+        if hit is not None and hit[0] >= self._hits_told:
+            self._hits_told = hit[0] + 1
+            self._say(HIDDEN[hit[0]][3], t, gap=1)
+
+    def _hidden_hit(self, t: float) -> tuple[int, float] | None:
+        """Which of the hits nobody tells comes next, and in how many seconds."""
+        if self._shield_since is None or not self._shield_hidden or self._in_fight(t) not in SHIELDS:
+            return None
+        gone = t - self._shield_since
+        return next(((i, hit[0] - gone) for i, hit in enumerate(HIDDEN) if 0 <= hit[0] - gone <= WARN), None)
 
     # ---- what comes next -------------------------------------------------------------------------
 
@@ -680,12 +807,7 @@ class Tracker:
             near = [s.hand] if s.tab is None else emblems_near(s.tab)
             for role, look in self.healer_looks.items():
                 if max(float(look @ e) for e in near) >= SAME_WEAPON:
-                    hand.role = role
-                    for key, pictures in self.first_pictures[role].items():
-                        hand.skills[key].picture = pictures[0]
-                        hand.skills[key].looks = [(drawing_of(p), p) for p in pictures]
-                    if role == "fan":
-                        hand.skills["Q"].second_picture = self.second_look
+                    self._take_for(hand, role)       # the other one is its usual partner; its own skills say in a moment whether that is right
             away = bool(self.hands) and t - max(h.last_held for h in self.hands) > AWAY
             if away or len(self.hands) == 2:
                 for m in self.members:
@@ -702,6 +824,8 @@ class Tracker:
                 timer.follow_seen = -1e9             # the last pictures of a swap show the new weapon under the name of the old
             self.held, self._hand_since = hand, t
         hand.last_held = t
+        if t - self._hand_since >= 0.25:             # a tile that still dissolves says nothing by itself
+            self._prove(hand, s.slots)
         if t - self._hand_since >= 0.15:
             for name, timer in hand.skills.items():
                 if name in s.slots:
@@ -719,6 +843,38 @@ class Tracker:
                         timer = self.mystic[page, name] = SkillTimer()
                         timer.looks = self.mystic_looks
                     timer.update(slots[name], t)
+
+    def _take_for(self, hand: _Hand, role: str) -> None:
+        hand.role = role
+        for key, timer in hand.skills.items():
+            pictures = self.first_pictures[role][key] if role else []
+            timer.picture, timer.drawing, timer.looks, timer.second_picture = pictures[0] if pictures else None, None, [(drawing_of(p), p) for p in pictures], None
+            timer.second_for = timer.usual_total = None
+        if role == "fan":
+            hand.skills["Q"].second_picture = self.second_look
+
+    def _prove(self, hand: _Hand, slots: dict) -> None:
+        """What a weapon is, by its own skills. The tile for swapping only shows the other one, and that stays the same when the
+        player exchanges this one in the menu, so the question is never closed."""
+        seen = {key: slots[key].drawing for key in ("Q", "E") if key in slots and slots[key].state == "ready" and slots[key].drawing is not None}
+
+        def alike(role: str, key: str) -> float:
+            return max(float(d @ seen[key]) for d in self.looks[role][key])
+
+        found = next((role for role, key in (("fan", "Q"), ("fan", "E"), ("umbrella", "Q")) if key in seen and alike(role, key) >= SAME_SKILL), "")
+        if not found and "E" in seen and alike("umbrella", "E") >= SAME_SKILL and (
+                any(h.role == "fan" and h.proof["fan"] >= PROVEN for h in self.hands) or any(m.me and m.role == "healer" for m in self.members)):
+            found = "umbrella"                       # beside the healer's own fan, or in the hands of a healer, it can only be the healer's
+        if found:
+            hand.proof[found] = min(hand.proof[found] + self.step, PROVEN)
+            hand.proof[""] = 0
+            if hand.proof[found] >= PROVEN and hand.role != found:
+                self._take_for(hand, found)
+        elif hand.role and any(alike(hand.role, key) < OTHER_SKILL for key in seen):
+            hand.proof[""] += self.step              # one skill that is not its own says that it is something else
+            if hand.proof[""] >= (10 if hand.proof[hand.role] >= PROVEN else 5) * PROVEN:
+                hand.proof[hand.role] = 0
+                self._take_for(hand, "")
 
     def _buffs(self, readings: list, t: float) -> None:
         if readings or t - self.hud_seen > 0.3:
@@ -779,6 +935,7 @@ class Tracker:
         if b.health is not None:
             self.boss_health = b.health
             self.course.see(b.health, t)
+        self._shield(b.health is None and not b.locked, t)
         if b.locked:                                 # it can be neither hurt nor exhausted now
             self.near_since, self._few, self._glow = None, 0, 0
             return
@@ -923,6 +1080,12 @@ class Tracker:
         me = next((m for m in self.members if m.me), None)
         return me is None or me.down_since is None
 
+    @property
+    def _throws(self) -> bool:
+        """A healer who has the umbrella with him, seen and not only supposed: a fan goes with a sword as well, and then there is
+        nothing to throw, to call back or to put up again."""
+        return self._healer and any(h.role == "umbrella" and h.proof["umbrella"] >= PROVEN for h in self.hands)
+
     def _umbrella_out(self, t: float) -> bool:
         return self._active("qianshi", t) is not None
 
@@ -966,11 +1129,13 @@ class Tracker:
             meaning = self.meanings.get(b.id)
             then = meaning.then if meaning is not None else None
             # the full line is the moment that counts, or the one from which on the ground kills
-            timed = meaning is not None and (meaning.kind in TIMED or meaning.beep or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
+            timed = meaning is not None and meaning.count and (meaning.kind in TIMED or meaning.beep or (then is not None and (then.kind == "dodge" or then.kind in TIMED and not then.after)))
             if phase == "windup" and left is not None and timed:
                 self._count(str(b.id), left, t, t - b.started, meaning.sure, meaning.dice > 0)
         self._bomb_calls(t)
         self._keep_call(t)
+        self._lamp_call(t)
+        self._shield_call(t)
         f = self.follow
         if f is not None and f.due is not None and (f.stage.kind in TIMED or f.stage.count):
             self._count(f"{f.banner.id} {f.since:.2f}", f.due - t, t, t - f.since, True, self.meanings[f.banner.id].dice > 0)
@@ -985,7 +1150,7 @@ class Tracker:
             self._say("快气竭了", t, gap=45)
         if t - self.hud_seen > 1:
             self.umbrella_missing_since = None       # the skills were gone: start counting when they are back
-        if self._healer and t - self.hud_seen < 0.6 and t - self.buffs_seen_at < 0.6:
+        if self._throws and t - self.hud_seen < 0.6 and t - self.buffs_seen_at < 0.6:
             little = self.stamina is not None and self.stamina < 0.15      # it would have to come back at once
             busy = self.near_since is not None or little or (self.exhausted_since is not None and self._break_step(t) != "补伞")
             if self._umbrella_out(t) or busy:
@@ -1027,6 +1192,8 @@ class Tracker:
         if n > 3 or n >= self._counted.get(what, 4):
             return
         self._counted[what] = n
+        if n == 1 and known and running < 0.3:
+            return                                   # the call itself is being spoken
         if n == 1:
             self._say(COUNT[0] if known and not dice else "#beep", t, gap=0.3)
         elif known and running > 1.4 and left > n - 0.5:
@@ -1044,7 +1211,7 @@ class Tracker:
         if self.exhausted_since is None:
             return ""
         gone = t - self.exhausted_since
-        if not self._healer:
+        if not self._throws:
             return "气竭" if self._break_left(t) > 0 else ""
         if not self._alive() or t - self.hud_seen > 1.5:
             return ""                                # on the ground or held: nothing can be thrown
@@ -1076,7 +1243,7 @@ class Tracker:
     def _break_left(self, t: float) -> float:
         gone = t - self.exhausted_since
         # a healer's throw is counted on until it is too late for it
-        hits = HITS if self._healer and (self._break_step(t) in ("收伞", "丢伞")) else self.hits
+        hits = HITS if self._throws and (self._break_step(t) in ("收伞", "丢伞")) else self.hits
         return max(0.0, BREAK + PER_HIT * hits - gone)
 
     def _break_hint(self, step: str, t: float) -> str:
@@ -1170,19 +1337,42 @@ class Tracker:
                 if not self._fighting(t):
                     cell.good = False
                 cells.append(cell)
+        art = self._wanted_art() if self._fighting(t) else ""
         for page, group, mark in ((0, "mystic<", "<"), (1, "mystic", "")) if self.both_pages else ((self.page, "mystic", ""),):
             for name in MYSTIC_SLOTS:
                 timer = self.mystic.get((page, name))
                 if timer is not None:
                     state, left = timer.status(t)
                     label = self.keys.names.get(mark + name, "" if mark else name)
-                    cells.append(Cell(name, group, state, left, timer.total, timer.picture, True, False, None, timer.ready_at, label=label))
+                    cells.append(Cell(name, group, state, left, timer.total, timer.picture, True, state == "ready" and self._is_art(timer, art), None, timer.ready_at, label=label))
         if t - self.hud_seen > 0.6:                  # the game shows no skills or greys them all out
             for cell in cells:
                 cell.good, cell.second, cell.keep = False, None, None
                 if cell.state in ("ready", "again"):
                     cell.state = "unknown"
         return cells
+
+    def _wanted_art(self) -> str:
+        """The art of the player that is called for right now."""
+        b = self.banners.current
+        meaning = self.meanings.get(b.id) if b is not None and b.id not in self._landed else None
+        return self.follow.stage.art if self.follow is not None else meaning.art if meaning is not None else ""
+
+    def _is_art(self, timer: SkillTimer, art: str) -> bool:
+        return art in self.arts and timer.drawing is not None and float(timer.drawing @ self.arts[art]) >= SAME_SKILL
+
+    def _art_key(self, art: str) -> str:
+        """The key the player has it on, empty when it is not carried."""
+        for (page, name), timer in self.mystic.items():
+            if self._is_art(timer, art):
+                mark = "<" if self.both_pages and page == 0 else ""
+                return self.keys.names.get(mark + name, "" if mark else name)
+        return ""
+
+    def _with_key(self, tip: str, art: str) -> str:
+        """A tip that names an art says which key it is on."""
+        key = self._art_key(art)
+        return tip.replace(ARTS[art], f"{ARTS[art]}({key})", 1) if key else tip
 
     def _chips(self, t: float) -> list[Chip]:
         chips = []
@@ -1304,11 +1494,29 @@ class Tracker:
             elif step:
                 side.append("首领气竭" if step == "气竭" else f"气竭：{step}")
         elif self.near_since is not None and self._fighting(t) and self._alive() and t - self.hud_seen < 1.5:
-            hint = "留好爆发" if not self._healer else "准备收伞" if self._umbrella_out(t) else "准备丢伞"
+            hint = "留好爆发" if not self._throws else "准备收伞" if self._umbrella_out(t) else "准备丢伞"
             if main is None:
                 main = Alert("快气竭", hint, "soon", "soon", None, None, self.near_since)
             else:
                 side.append(f"快气竭：{hint}")
+        if self._feeds(t):
+            if main is None:
+                main = Alert(f"捡绿光补灯 {self.lamp:.0%}", "找地上绿光按 F，五秒内跑到灯旁；捡一次等 20 秒", "interact", "now", None, None, self._fight_seen)
+            elif self.lamp < LAMP_LOW:
+                side.append(f"灯 {self.lamp:.0%}")
+        shield = self._shield_left(t)
+        if shield is not None:
+            lasts, call, tip = SHIELDS[self._fight]
+            hit = self._hidden_hit(t)
+            if hit is not None and (main is None or main.kind not in TIMED):
+                main = Alert(HIDDEN[hit[0]][2], HIDDEN[hit[0]][4], HIDDEN[hit[0]][1], "windup", hit[1], WARN, t + hit[1] - WARN)
+            if main is None:
+                main = Alert(call, tip, "attack", "windup", shield, lasts, self._shield_since)
+            else:
+                side.append(f"{call}  {shield:.0f}")
+        art = self._wanted_art()
+        if main is not None and art:
+            main.text = self._with_key(main.text, art)
         step = self._bomb_step(t)
         left = self.bombs_end - t if step else 0.0
         if left > NEAR:

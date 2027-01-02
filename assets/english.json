@@ -1,0 +1,730 @@
+{
+ "same": [
+  [
+   "Phantom Slash",
+   "Unavoidable Bleed! Keep healing!",
+   "血棺错影斩",
+   "无法躲避，叠加流血，注意治疗！"
+  ],
+  [
+   "Soul Suppression",
+   "Dodge and break the shield!",
+   "血棺镇魂",
+   "躲避伤害，打破护盾！"
+  ],
+  [
+   "Separated Coffin",
+   "Move the real coffin away and leave the Shadow Coffin behind!",
+   "血棺分离",
+   "搬离真棺，留下影棺！"
+  ],
+  [
+   "Returning Wraith",
+   "",
+   "寻棺归煞",
+   "寻棺归煞"
+  ],
+  [
+   "Coffin Formation",
+   "Destroy the Shadow Coffins!",
+   "影棺列阵",
+   "快速击败影棺！"
+  ],
+  [
+   "Coffin Frenzy",
+   "Move away from the marked players!",
+   "诈棺狂怒",
+   "远离被点名玩家！"
+  ],
+  [
+   "Wraith Wave",
+   "Use the coffins for cover!",
+   "紫煞追魂波",
+   "躲到影棺身后阻挡追魂波！"
+  ],
+  [
+   "Wavecleave",
+   "Prepare to jump over the ring!",
+   "三击斫浪",
+   "准备跳跃躲避扩散的水环！"
+  ],
+  [
+   "Thousand Tides",
+   "Cannot Deflect! Dodge waves and break River Master's shield!",
+   "浪涌千叠",
+   "躲避不断出现的浪潮，击破河伯的护盾！"
+  ],
+  [
+   "Deadly Waves",
+   "Waves incoming! Don't get pushed in!",
+   "搏浪杀",
+   "注意躲避，避免被产生的浪潮推入海中！"
+  ],
+  [
+   "Tidal Devastation",
+   "Jump to avoid all expanding tides!",
+   "骇浪滔天",
+   "跳跃躲过所有扩散的激浪！"
+  ],
+  [
+   "Furious Sweep",
+   "Cannot Deflect! Dodge or Jump!",
+   "怒流横扫",
+   "该技能不可卸势，可以闪避和跳跃应对！"
+  ],
+  [
+   "Dragon's Cry",
+   "Spread out to avoid hitting teammates!",
+   "龙吟",
+   "注意分散，避免影响队友！"
+  ]
+ ],
+ "new": {
+  "Control two riding parasols and make them collide to destroy each other.": {
+   "title": [
+    "Artifice Umbrella"
+   ],
+   "call": "两人骑伞 相撞",
+   "say": "两人骑伞相撞",
+   "kind": "interact",
+   "tip": "两人各跳上一把伞，对着撞；二十秒没撞就炸",
+   "windup": 0.9
+  },
+  "Control a riding parasol to dodge AOE damage.": {
+   "call": "骑伞 躲红圈",
+   "say": "上伞，躲红圈",
+   "kind": "interact",
+   "tip": "贴着场边骑，别让伞被打到",
+   "windup": 2.9,
+   "titles": {
+    "Master": {
+     "call": "一人骑伞 躲红圈",
+     "say": "上伞，躲红圈",
+     "kind": "interact",
+     "tip": "只有一把伞；一人骑上贴场边躲红圈，别让伞被打到",
+     "windup": 2.9
+    },
+    "Wayward Cloud": {
+     "call": "四人骑伞 躲红圈",
+     "say": "上伞，躲红圈",
+     "kind": "interact",
+     "tip": "四把伞四人骑，贴场边躲红圈；坏两把就团灭",
+     "windup": 2.95
+    },
+    "Wayward Cloud: Shatter": {
+     "call": "六人骑伞 躲红圈",
+     "say": "上伞，躲红圈",
+     "kind": "interact",
+     "tip": "六把伞六人骑，贴场边躲红圈；坏两把就团灭",
+     "windup": 2.95
+    }
+   }
+  },
+  "Marked players move away and then spread out to deflect.": {
+   "call": "散开 准备连卸",
+   "say": "散开，准备卸势",
+   "kind": "move",
+   "tip": "红圈别叠在一起，涨满就连着卸",
+   "windup": 1.05,
+   "then": {
+    "call": "连卸三下",
+    "say": "连卸三下",
+    "kind": "parry",
+    "tip": "红圈别重叠，每下都要卸",
+    "after": 1.0
+   },
+   "titles": {
+    "Hailbloom": {
+     "call": "散开 准备连卸",
+     "say": "散开，准备卸势",
+     "kind": "move",
+     "tip": "人人脚下都有红圈，别叠在一起，然后连卸三下",
+     "windup": 1.05,
+     "then": {
+      "call": "连卸三下",
+      "say": "连卸三下",
+      "kind": "parry",
+      "tip": "红圈别重叠，每下都要卸",
+      "after": 1.0
+     }
+    },
+    "Hailbloom: Shatter": {
+     "call": "散开 准备连卸",
+     "say": "散开，准备卸势",
+     "kind": "move",
+     "tip": "人人脚下都有红圈，别叠在一起，然后连卸四下",
+     "windup": 1.05,
+     "then": {
+      "call": "连卸四下",
+      "say": "连卸四下",
+      "kind": "parry",
+      "tip": "红圈别重叠，每下都要卸",
+      "after": 1.1
+     }
+    }
+   }
+  },
+  "Everyone use the Skyward Umbrella to enter the storm center.": {
+   "title": [
+    "Artifice Halberd"
+   ],
+   "call": "全员骑伞 进风眼",
+   "say": "全员上伞，进风眼",
+   "kind": "move",
+   "tip": "每人一把飞伞飘进黑圈，到圈里靠边下来",
+   "windup": 4.0
+  },
+  "Keep flying parasols away from the warning zone.": {
+   "title": [
+    "Umbrella Breaker"
+   ],
+   "call": "伞移出红圈",
+   "say": "把伞移出红圈",
+   "kind": "interact",
+   "tip": "红圈从首领脚下越扩越大，碰到的伞会坏",
+   "windup": 7.0
+  },
+  "Marked targets will be hit twice. Stand under a parasol to block either hit.": {
+   "title": [
+    "Dragon Rise"
+   ],
+   "call": "点名的 躲到伞下",
+   "say": "点名躲到伞下",
+   "kind": "move",
+   "tip": "脚下黄圈就是你；两下至少挡一下，挡住时圈变绿",
+   "windup": 4.5,
+   "then": {
+    "call": "还有第二下 到伞下",
+    "say": "点名躲到伞下",
+    "kind": "move",
+    "tip": "黄圈会再出一次，第一下没挡的这下必须挡",
+    "after": 6.5
+   }
+  },
+  "Tank adjusts positioning. Position yourselves to handle the unavoidable knockback.": {
+   "title": [
+    "Glide over Snow"
+   ],
+   "call": "站位 准备被击退",
+   "say": "准备被击退",
+   "kind": "move",
+   "tip": "坦克把首领拉到圈边，其他人背对场中间站",
+   "windup": 7.3
+  },
+  "Use flying parasols to block the Wayfarer's charge while at least 3 players deflect.": {
+   "title": [
+    "Dragonspine Sunderer"
+   ],
+   "call": "红圈停伞 三人卸势",
+   "say": "红圈停伞，三人卸势",
+   "kind": "parry",
+   "tip": "至少三人进圈卸；卸过的下次卸不了，留人给下一次",
+   "windup": 9.8,
+   "then": {
+    "call": "砸下来 卸",
+    "say": "卸势",
+    "kind": "parry",
+    "tip": "条满后不到一秒才砸到，别卸早了",
+    "after": 0.8
+   }
+  },
+  "Use flying parasols to block Wayfarer's charge, while at least 3 other players deflect.": {
+   "title": [
+    "Dragonspine Sunderer - Supreme"
+   ],
+   "call": "红圈停伞 换三人卸",
+   "say": "红圈停伞，换三人卸势",
+   "kind": "parry",
+   "tip": "上次卸过的卸不了，别进圈；换至少三人进去卸",
+   "windup": 9.8,
+   "then": {
+    "call": "砸下来 卸",
+    "say": "卸势",
+    "kind": "parry",
+    "tip": "条满后不到一秒才砸到，别卸早了",
+    "after": 0.8
+   }
+  },
+  "Move the Aerial Umbrella to the marked position to block illusion attacks.": {
+   "title": [
+    "Dragonspine Sunderer: Shatter"
+   ],
+   "call": "两黄圈 各停一把伞",
+   "say": "黄圈各放一把伞",
+   "kind": "interact",
+   "tip": "圈变绿就是挡住了；其他人继续打护盾",
+   "windup": 11.8
+  },
+  "Marked targets move away from the doppelganger, causing parasols to collide with it.": {
+   "title": [
+    "Artifice Umbrella: Shatter"
+   ],
+   "call": "点名的 远离分身",
+   "say": "点名远离分身",
+   "kind": "move",
+   "tip": "另外两人骑伞在分身身上相撞，它气竭后全员打它",
+   "windup": 0.85
+  },
+  "Leave the cone area.": {
+   "call": "躲扇形",
+   "kind": "dodge",
+   "tip": "走到扇形外面，绕到侧面或背后",
+   "varies": true,
+   "titles": {
+    "Combo Clash": {
+     "call": "躲红扇形",
+     "say": "躲扇形",
+     "kind": "dodge",
+     "tip": "条没走完就开始连砍，别站她正面；也能逐下卸",
+     "windup": 3.3,
+     "early": 1.8
+    }
+   }
+  },
+  "Take electric shocks from power sources and link up to rescue players.": {
+   "title": [
+    "Cage - Expel"
+   ],
+   "call": "两人带电 连线救人",
+   "say": "带电连线救人",
+   "kind": "interact",
+   "tip": "两人在磁球按 F 带电，让电线扫过被关的人",
+   "windup": 4.3
+  },
+  "Electrified players link up. Jump to rescue players in mid-air cages.": {
+   "title": [
+    "Cage - Float"
+   ],
+   "call": "两人带电 跳起救人",
+   "say": "带电跳起救人",
+   "kind": "interact",
+   "tip": "笼子浮在空中，带电的两人要跳起来用电线碰它",
+   "windup": 4.5
+  },
+  "Electrified players are linked. Rescue all players simultaneously.": {
+   "title": [
+    "Prison - Link - Float"
+   ],
+   "call": "三人带电 同时救人",
+   "say": "三人带电，同时救人",
+   "kind": "interact",
+   "tip": "三个磁球各一人带电，连成三角，一起跳起来救",
+   "windup": 4.35
+  },
+  "Electrified players cannot deflect this sword energy!": {
+   "call": "卸势 带电的躲开",
+   "say": "卸势",
+   "kind": "parry",
+   "tip": "看剑光来再卸；带电的卸不了，走开",
+   "varies": true,
+   "count": false,
+   "titles": {
+    "Stormcleave - Path": {
+     "call": "卸势 带电的躲开",
+     "say": "卸势",
+     "kind": "parry",
+     "tip": "条满后才劈，早晚不定；看剑光来再卸，连着几道",
+     "windup": 1.7,
+     "count": false
+    },
+    "Stormcleave: Fan": {
+     "call": "卸势 带电的躲开",
+     "say": "卸势",
+     "kind": "parry",
+     "tip": "几道红条扇形散开，一起劈下；带电的走到空隙里",
+     "windup": 3.8,
+     "then": {
+      "call": "劈下来 卸",
+      "say": "卸势",
+      "kind": "parry",
+      "tip": "条满后约半秒才劈，别卸早了",
+      "after": 0.6
+     }
+    }
+   }
+  },
+  "Guide where the sword lands!": {
+   "title": [
+    "Lodestar - Expel"
+   ],
+   "call": "点名的 把剑放场边",
+   "say": "点名去场边",
+   "kind": "move",
+   "tip": "脚下黄圈就是你；离磁球远点放，远程马上打掉剑",
+   "windup": 5.0,
+   "then": {
+    "call": "远程打剑",
+    "say": "远程打剑",
+    "kind": "attack",
+    "tip": "剑旁有圈，靠近会被弹开，近战别去",
+    "after": 0.8
+   }
+  },
+  "Leave the fan-shaped warning area to avoid being pulled.": {
+   "title": [
+    "Magnetic Slash"
+   ],
+   "call": "离开黄扇形 退远",
+   "say": "躲扇形",
+   "kind": "dodge",
+   "tip": "条走到六成就拉人；被拉到会吃到后面的大金圈",
+   "windup": 4.8,
+   "early": 1.6,
+   "then": {
+    "call": "远离 大金圈要炸",
+    "say": "远离",
+    "kind": "dodge",
+    "tip": "金圈从她脚下扩开，条满后约一秒半炸",
+    "after": 3.1
+   }
+  },
+  "Use electrified links to stop Peng from charging her ultimate.": {
+   "title": [
+    "Magnetic Pull"
+   ],
+   "call": "三人带电 围住首领",
+   "say": "三人带电，围住首领",
+   "kind": "interact",
+   "tip": "三个磁球各一人按 F，连成三角；其他人在里面打盾",
+   "windup": 8.0
+  },
+  "Destroy all four Lodestar Swords before the casting bar finishes.": {
+   "title": [
+    "Lodestar - Extreme"
+   ],
+   "call": "出金圈 准备打四剑",
+   "say": "出圈，准备打四把剑",
+   "kind": "attack",
+   "tip": "金圈会吸人；四把剑要在五秒内一起打掉",
+   "windup": 8.3,
+   "then": {
+    "call": "四把剑 一起打掉",
+    "say": "快打",
+    "kind": "attack",
+    "tip": "全员吹笛子，别单独先打掉一把，否则会复活",
+    "after": 0.3
+   }
+  },
+  "Deflect to avoid the attack!": {
+   "call": "卸势",
+   "kind": "parry",
+   "tip": "红圈或红条涨满的瞬间卸",
+   "varies": true,
+   "titles": {
+    "Heaven Cleaver": {
+     "call": "卸势",
+     "kind": "parry",
+     "tip": "红条点名一人；站在红条里的，条满那下卸",
+     "windup": 3.5
+    }
+   }
+  },
+  "Guide the linear attack to the portal!": {
+   "title": [
+    "Heaven Cleaver"
+   ],
+   "call": "红条对准传送门",
+   "kind": "move",
+   "tip": "被点名的贴着门站，让红条劈中门；前后共两次",
+   "windup": 6.6
+  },
+  "Heal when necessary!": {
+   "call": "抬血",
+   "kind": "heal",
+   "tip": "全队要掉血，奶妈抬住",
+   "varies": true,
+   "titles": {
+    "Blossom Slash": {
+     "call": "抬血",
+     "kind": "heal",
+     "tip": "条满时全队掉血，奶妈那时抬",
+     "windup": 3.1
+    },
+    "Blazing Burst": {
+     "call": "抬血",
+     "kind": "heal",
+     "tip": "条满时全场火焰，全队一起掉血",
+     "windup": 3.4
+    }
+   }
+  },
+  "Watch out and dodge the attack!": {
+   "call": "躲开",
+   "kind": "dodge",
+   "tip": "看地上的黄光往哪边扩，走到外面",
+   "varies": true,
+   "titles": {
+    "Dual-Weapon Skill - Colossal Blade": {
+     "call": "躲扇形",
+     "kind": "dodge",
+     "tip": "站在四片扇形的空隙里；它们比条满早三秒炸",
+     "windup": 7.6,
+     "early": 2.9,
+     "then": {
+      "call": "抬血",
+      "say": "抬血",
+      "kind": "heal",
+      "tip": "接着全场火焰，全队掉血",
+      "after": 3.5
+     }
+    },
+    "Dual-Weapon Skill - Hheng Blade": {
+     "call": "出圈",
+     "kind": "dodge",
+     "tip": "大黄圈从首领脚下扩开，条满就炸，往外跑到圈外",
+     "windup": 4.6,
+     "then": {
+      "call": "抬血",
+      "say": "抬血",
+      "kind": "heal",
+      "tip": "第二段打全场",
+      "after": 2.0
+     }
+    }
+   }
+  },
+  "Stay away from the group. Avoid the attack!": {
+   "call": "点名的走开",
+   "kind": "move",
+   "tip": "脚下有圈的离开人群，别带到别人身上",
+   "varies": true,
+   "titles": {
+    "Blazing Cleave": {
+     "call": "点名的走开",
+     "kind": "move",
+     "tip": "脚下有黄圈的离开人群，其他人也出圈",
+     "windup": 3.2,
+     "then": {
+      "call": "先别回去",
+      "say": "还有第二波",
+      "kind": "dodge",
+      "tip": "约一秒后首领再劈一刀火",
+      "after": 1.2
+     }
+    }
+   }
+  },
+  "Guide AoE damage to the portal!": {
+   "title": [
+    "Blazing Cleave"
+   ],
+   "call": "黄圈带到传送门",
+   "say": "把黄圈带到传送门",
+   "kind": "move",
+   "tip": "被点名的站到门上，让黄圈炸中门；前后共两次",
+   "windup": 5.1,
+   "then": {
+    "call": "还有一下 散开",
+    "say": "还有第二波",
+    "kind": "dodge",
+    "tip": "首领接着再劈一下，火圈很大，别挤在一起",
+    "after": 1.4
+   }
+  },
+  "The Illusion Gate is about to open. Evade the attack!": {
+   "title": [
+    "Illusion Gate Opens"
+   ],
+   "call": "躲开门口黄圈",
+   "say": "躲开",
+   "kind": "dodge",
+   "tip": "传送门要开的地方出黄圈，条满时炸，别站那里",
+   "windup": 4.8
+  },
+  "Step into vine traps to gain entry to the Illusion Gate!": {
+   "title": [
+    "Trap Generation"
+   ],
+   "call": "进门的踩红十字",
+   "say": "进门的，站到红十字上",
+   "kind": "interact",
+   "tip": "进门的各站十字一端；其他人打掉藤蔓，他们再吸繁花",
+   "windup": 7.8,
+   "early": 1.0
+  },
+  "Avoid the attack!": {
+   "call": "躲开",
+   "kind": "dodge",
+   "tip": "看地上的黄光，走到外面",
+   "varies": true,
+   "titles": {
+    "Giant Vine": {
+     "call": "连续躲黄圈",
+     "say": "躲开",
+     "kind": "dodge",
+     "tip": "黄圈一个接一个冒在脚下，出圈就躲，别停",
+     "windup": 7.5,
+     "then": {
+      "call": "再躲",
+      "say": "再躲",
+      "kind": "dodge",
+      "tip": "后面还有藤蔓冒出来",
+      "after": 1.5
+     }
+    }
+   }
+  },
+  "Help marked players split the damage!": {
+   "call": "帮点名的分摊",
+   "say": "集合",
+   "kind": "move",
+   "tip": "站到点名的人身边一起挨",
+   "varies": true,
+   "titles": {
+    "Twin Vines": {
+     "call": "进黄圈分摊",
+     "kind": "move",
+     "tip": "被点的两人分开站，其他人分两边进圈",
+     "windup": 5.1
+    }
+   }
+  },
+  "Use the extra skill to attack and remove the vines!": {
+   "title": [
+    "Dual-Weapon Skill - Colossal Blade"
+   ],
+   "call": "烧藤蔓 站进空地",
+   "say": "烧藤蔓",
+   "kind": "interact",
+   "tip": "先躲扇形；进过门的按 G 烧藤蔓，全队站进烧开的空地",
+   "windup": 13.6,
+   "then": {
+    "call": "抬血",
+    "say": "抬血",
+    "kind": "heal",
+    "tip": "全场火焰来了，全队掉血",
+    "after": 3.6
+   }
+  },
+  "Interact with the fire zone to gain entry to the Illusion Gate!": {
+   "title": [
+    "Spawning Fire"
+   ],
+   "call": "进门的吸火",
+   "say": "进门的，去吸收火焰",
+   "kind": "interact",
+   "tip": "进门的去火圈按 F 吸收；吸了一直掉血，奶妈抬住",
+   "windup": 7.6
+  },
+  "Spread out!": {
+   "call": "分散",
+   "kind": "move",
+   "tip": "别和别人的圈叠在一起",
+   "varies": true,
+   "titles": {
+    "Ground Fire Eruption": {
+     "call": "分散",
+     "kind": "move",
+     "tip": "每人脚下连着出黄圈，别和别人的圈叠在一起",
+     "windup": 7.6
+    }
+   }
+  },
+  "Help marked players block incoming fireball attacks!": {
+   "title": [
+    "Blazing Burst"
+   ],
+   "call": "替点名的挡火球",
+   "kind": "interact",
+   "tip": "脚下有黄圈的两人分开站，队友过去替他们挡",
+   "windup": 6.4
+  },
+  "Use the extra skill to create a floral wall and block attacks!": {
+   "title": [
+    "Dual-Weapon Skill - Hheng Blade"
+   ],
+   "call": "放花墙 躲墙后",
+   "say": "快放花墙，躲到墙后",
+   "kind": "interact",
+   "tip": "条满前一秒火就到，早点放墙；点名的别动",
+   "windup": 7.8,
+   "early": 1.0,
+   "then": {
+    "call": "抬血",
+    "say": "抬血",
+    "kind": "heal",
+    "tip": "第二段打全场",
+    "after": 2.9
+   }
+  },
+  "Quickly use Chirpy to change your magnetic pole and land!": {
+   "title": [
+    "Magnetic Pole Spread"
+   ],
+   "call": "按G 落地",
+   "say": "按一下G，落地",
+   "kind": "interact",
+   "tip": "全员会被吸上天；上天后按 G 换磁极，条满前落地",
+   "windup": 4.6
+  },
+  "Perform a calculation to equalize the sum of Calculation Units on both sides.": {
+   "call": "两边柱子配平",
+   "kind": "interact",
+   "tip": "一人去场边按柱子，让屏幕左右两个数相同",
+   "windup": 16.6,
+   "titles": {
+    "Basic Algorithm": {
+     "call": "两边柱子配平",
+     "kind": "interact",
+     "tip": "一人去场边按柱子，让屏幕左右两个数相同",
+     "windup": 16.6
+    },
+    "Advanced Arithmetic": {
+     "call": "两边柱子配平",
+     "kind": "interact",
+     "tip": "一人去场边按柱子，让屏幕左右两个数相同",
+     "windup": 16.6
+    }
+   }
+  },
+  "Quickly use Chirpy to free allies with reversed polarity!": {
+   "title": [
+    "Azure Sword Shadow"
+   ],
+   "call": "两人打下浮空队友",
+   "kind": "interact",
+   "tip": "固定两人点按 G 射浮空的队友；落地后马上离开黄条",
+   "windup": 11.1
+  },
+  "Quickly use Chirpy to change your polarity and avoid high ground damage!": {
+   "title": [
+    "Magnetic Outburst"
+   ],
+   "call": "长按G 飞起来",
+   "say": "长按G，飞起来",
+   "kind": "interact",
+   "tip": "按住 G 浮到空中，条走完再落地；地上会秒杀",
+   "windup": 11.0
+  },
+  "Halcyon reverses its magnetic pole, use Chirpy to shoot it down!": {
+   "title": [
+    "Sky-Shattering Halcyon"
+   ],
+   "call": "按G 打下首领",
+   "say": "按一下G，打下首领",
+   "kind": "interact",
+   "tip": "全员点按 G 射空中的首领；落地后快打破盾",
+   "varies": true
+  },
+  "Quickly reverse Iron Bulls' polarity to force a collision and destroy them!": {
+   "title": [
+    "Iron Bull - Expel Mode"
+   ],
+   "call": "引两牛相撞 快打",
+   "say": "引两牛相撞",
+   "kind": "attack",
+   "tip": "只由一人射一头牛换极；点名两人引牛撞到首领处",
+   "varies": true
+  },
+  "The arena's magnetic polarity has shifted. Use Chirpy to change your own polarity!": {
+   "title": [
+    "Polarity Shift: Cathode"
+   ],
+   "call": "按G 换磁极",
+   "say": "按一下G，换磁极",
+   "kind": "interact",
+   "tip": "场地磁极变了，按 G 换自己的；被吸上天的换完落地",
+   "windup": 5.5
+  }
+ }
+}

@@ -23,8 +23,8 @@ _RANK = {"#beep": 0, "点你了": 4, "进圈": 1, "钻镜子": 1, "跳": 1, "收
 # A number of the countdown that has to wait is wrong by then.
 _PATIENCE = {"点你了": 1.8, "先留奶圈": 2.5, "二": 0.15, "三": 0.15, "#tick": 0.15}
 FIXED = ["点你了", "全体点名", "队友点名", "补伞", "收伞", "丢伞", "气竭", "快气竭了", *(f"{n}号点名" for n in range(1, 11)),
-         "卸势", "治疗", "远离", "集合", "躲开", "打断", "快打", "跳", "转火",
-         "一号地", "二号地", "三号地", "四号地", "五号地", "六号地", "原地再卸", "先留奶圈", "放奶圈", "再按一次", "准备抬血", "抬血", "换扇子", "一", "二", "三"]
+         "卸势", "治疗", "远离", "分散", "集合", "躲开", "打断", "快打", "跳", "转火", "救队友",
+         "一号地", "二号地", "三号地", "四号地", "五号地", "六号地", "原地再卸", "先留奶圈", "放奶圈", "再按一次", "准备抬血", "抬血", "换扇子", "去补灯", "灯快灭了", "弹琴破盾", "一", "二", "三"]
 COUNT = ("一", "二", "三")
 
 # How long each tone stands alone before the words begin; its end goes on under them.
@@ -157,6 +157,7 @@ class Voice:
         self.tones = True                            # play the calls with their warning tone
         self._mixed: dict[str, Path] = {}            # calls with their tone
         self._mine: dict[str, Path] = {}             # sounds of the player's own, ready to play
+        self._preparing = threading.Lock()
         self.enabled = enabled
         self.log = log
         self._queue: deque[tuple[float, str]] = deque()
@@ -172,7 +173,11 @@ class Voice:
         return self._mixed[phrase] if self.tones and phrase in self._mixed else self._plain(phrase)
 
     def prepare(self, levels: dict[str, str], store: Path) -> None:
-        """Puts the tones and the calls together. Done once at the start; what was made before is used again."""
+        """Puts the tones and the calls together, at the start and when the server is changed. What was made before is used again."""
+        with self._preparing:
+            self._prepare(levels, store)
+
+    def _prepare(self, levels: dict[str, str], store: Path) -> None:
         store.mkdir(parents=True, exist_ok=True)
         wanted = set()
 
@@ -202,6 +207,12 @@ class Voice:
         for old in store.glob("*.wav"):
             if old.name not in wanted:
                 old.unlink(missing_ok=True)
+
+    def listen(self, phrase: str) -> None:
+        """Plays it at once, whatever else is going on and even while the calls are off: the player has asked to hear it."""
+        path = self._plain(phrase)
+        if path is not None:
+            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
 
     def say(self, phrase: str) -> None:
         if self.enabled:

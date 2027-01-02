@@ -37,6 +37,7 @@ class PromptReader:
         self.half = ornament.shape[0] // 2
         self._last: tuple[int, int] | None = None
         self._misses = 0
+        self.wide = False                    # the titles of the global client are twice as long
 
     def _centre(self, frame: np.ndarray) -> tuple[int, int] | None:
         # while a prompt is up only its own place is looked at
@@ -95,6 +96,7 @@ class PromptReader:
             return None
         cx, cy = centre
         rows = frame[cy - 2 : cy + 3].astype(np.int16)
+        side = LINE_CX if self.wide else 240
         length = self._length(frame, cx, cy)
         sample = np.concatenate([rows[1:4, cx - 70 : cx - 46].reshape(-1, 3), rows[1:4, cx + 47 : cx + 71].reshape(-1, 3)])
         strong = sample[sample[:, 2] > 145]
@@ -108,6 +110,6 @@ class PromptReader:
             reach=float(np.clip((length - START) / (LINE_HALF - START), 0, 1)),
             burning=bool(burning),
             line_image=frame[cy + 70 : cy + 140, max(0, cx - 470) : cx + 471].copy(),
-            title_image=frame[cy - 106 : cy - 24, max(0, cx - 240) : cx + 241].copy(),
+            title_image=frame[cy - 106 : cy - 24, max(0, cx - side) : cx + side + 1].copy(),
             low=cy > sum(LINE_Y) / 2,
         )

@@ -22,8 +22,8 @@ from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
-from . import ABOUT, __author__, __version__  # noqa: E402
-from .capture import Capture, Shot  # noqa: E402
+from . import ABOUT, VIDEO, __author__, __version__  # noqa: E402
+from .capture import BUILD, FULL, OLDEST, PACED, RATES, WINDOWS_11, Capture, Shot  # noqa: E402
 from .keys import read_key  # noqa: E402
 from .ranking import Names, is_damage  # noqa: E402
 from .reader import HudReader  # noqa: E402
@@ -60,14 +60,15 @@ class Log:
 
 
 class Settings:
-    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True}
+    DEFAULTS = {"scale": 1.0, "voice": True, "whole_screen": False, "hide_in_recordings": False, "hidden": [], "party": "auto", "offsets": {}, "calls": "over", "countdown": True, "tones": True, "updates": True, "server": "cn", "rate": FULL}
 
     def __init__(self, path: Path):
         self.path = path
         self.values = dict(self.DEFAULTS)
         try:
-            self.values.update({"calls": "under", **json.loads(path.read_text(encoding="utf-8"))})
-        except (OSError, ValueError):
+            found = json.loads(path.read_text(encoding="utf-8"))
+            self.values.update({"calls": "under", **{k: v for k, v in found.items() if self._makes_sense(k, v)}})
+        except (OSError, ValueError, AttributeError):
             pass
         if "party" in self.values["hidden"]:         # up to 0.3.4 the list was either shown or not
             self.values["party"] = "off"
@@ -76,6 +77,17 @@ class Settings:
         if self.values["calls"] != "over" and moved and any(moved):              # up to 0.3.5 they stood under the game's words
             self.values["offsets"] = {**self.values["offsets"], "alert": [moved[0], moved[1] + UNDER]}      # where he has put them
         self.values["calls"] = "over"
+
+    @classmethod
+    def _makes_sense(cls, name: str, value) -> bool:  # noqa: ANN001
+        """A file that somebody has edited must not keep the program from starting."""
+        if name == "offsets":
+            return isinstance(value, dict) and all(isinstance(v, (list, tuple)) and len(v) == 2 and all(isinstance(n, (int, float)) for n in v) for v in value.values())
+        usual = cls.DEFAULTS.get(name)
+        if isinstance(usual, (int, float)) and not isinstance(usual, bool):
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        allowed = {"party": [v for _, v in WHOSE], "server": [v for _, v in SERVERS]}.get(name)
+        return usual is None or type(value) is type(usual) and (allowed is None or value in allowed)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +167,16 @@ class Engine:
                 self._texts.append(fresh)
                 self._text_wake.set()
             self.busy_ms += 0.05 * ((time.perf_counter() - started) * 1000 - self.busy_ms)
+
+    def speak(self, server: str) -> None:
+        """Which client the game is: "cn", or "global" with its English prompts. The calls stay Chinese."""
+        with self.lock:
+            self.tracker.speak(server == "global")
+            self.reader.prompt.wide = server == "global"
+
+    def set_rate(self, rate: int) -> None:
+        """So many pictures come in a second. What is believed after a third of a second must not take six of them then."""
+        self.reader.slots.step = self.tracker.step = min(4, max(1, round(FULL / rate)))
 
     def watch(self, areas: set[str]) -> None:
         """Only these areas are open; nothing is read for the others."""
@@ -246,12 +268,15 @@ class Engine:
         line, score = reader.read(tight(banner.line_image))
         clear = score >= 0.80 and len(line) >= 4
         book = self.tracker.book
-        title = reader.read(tight(banner.title_image, 150))[0] if not clear or book.needs_title(line, score) else ""
+        with self.lock:                              # the player may be changing the server at this moment
+            wanted = not clear or book.needs_title(line, score)
+        title = reader.read(tight(banner.title_image, 150))[0] if wanted else ""
         now = time.monotonic()
         age = now - banner.started
         with self.lock:
             over = banner is not self.tracker.banners.current
-            known = clear or book.explain(title, "", 0.0).sure
+            guess = book.explain(title, "", 0.0)
+            known = clear or guess.sure or book.english and bool(guess.known) and age >= 0.5
             done = self.tracker.set_text(banner, title, line if clear else "", score, now, final=age >= 0.5) if known else False
             self._spoken += self.tracker.take_sounds()
         said = f"{title} | {line} ({score:.2f}, {banner.colour})"
@@ -315,6 +340,7 @@ class Engine:
 CLOSABLE = (("strip", "脚下的技能、CD 和 buff"), ("alert", "首领提示，和几乎所有语音"), ("next", "首领下一招和倒计时"))
 # whose health is shown, see Scene.rows
 WHOSE = (("自动：治疗看全队，其他只看自己", "auto"), ("全队", "all"), ("只显示自己", "me"), ("不显示", "off"))
+SERVERS = (("国服", "cn"), ("国际服（按英文提示来认）", "global"))
 
 
 def tray_icon(colour: str) -> QIcon:
@@ -331,24 +357,44 @@ def tray_icon(colour: str) -> QIcon:
     return QIcon(pixmap)
 
 
+HIDING = 19041              # Windows 10 2004: before that a window left out of recordings is a black box in them
+
+
+def older_windows(build: int) -> tuple[str, str]:
+    """A line for the menu and some words for the message at the start, where Windows cannot do all that is asked of it."""
+    if build < OLDEST:
+        return "这台 Windows 太旧，截不到画面", "要 Windows 10 1903 或更新的版本，先更新系统再用。"
+    if build < WINDOWS_11:
+        return "兼容方式：Windows 10", "Windows 10 改用兼容方式读取画面，功能一样，只是游戏四周会多一圈黄边。"
+    if build < PACED:
+        return "兼容方式：Win11 没到 24H2", "这台 Win11 没到 24H2，改用兼容方式读取画面，功能一样。"
+    return "", ""
+
+
 class Program:
     def __init__(self, app: QApplication, options: argparse.Namespace):
         self.app = app
+        self.muted = options.mute
         self.log = Log(DATA / "logs")
-        self.log(f"wwm-hud {__version__} by {__author__} starting")
+        build = options.build or BUILD
+        self.log(f"wwm-hud {__version__} by {__author__} starting, Windows build {build}")
         self.settings = Settings(DATA / "settings.json")
         if options.screen:
             self.settings.values["whole_screen"] = True
         self.engine = Engine(self.log)
+        self.engine.speak(str(self.settings.values["server"]))
+        self.rate = min(FULL, max(RATES[-1], int(self.settings.values["rate"])))
+        self.engine.set_rate(self.rate)
         self.voice = Voice([ASSETS / "voice", DATA / "voice"], bool(self.settings.values["voice"]) and not options.mute, self.log, DATA / "音效")
         self.voice.tones = bool(self.settings.values["tones"])
         self._prepare_voice()
-        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, lambda: self.engine.paces)
+        self.capture = Capture(self.engine.submit, bool(self.settings.values["whole_screen"]), self.log, lambda: self.engine.paces, build, self.rate)
         self._watch()
         offsets = self.settings.values["offsets"]
         self.panels = {name: Panel(name, tuple(offsets.get(name, (0, 0)))) for name in PANELS}
+        self.can_hide = build >= HIDING
         for panel in self.panels.values():
-            panel.set_private(bool(self.settings.values["hide_in_recordings"]))
+            panel.set_private(self.can_hide and bool(self.settings.values["hide_in_recordings"]))
         self.icons = {"waiting": tray_icon("#8a8a8a"), "on": tray_icon("#56b4e9"), "off": tray_icon("#d55e00")}
         self.visible = True
         self.moving = False
@@ -356,7 +402,19 @@ class Program:
         self._looked, self._in_view = 0.0, True
         self.newer: str | None = None                # a version that is newer than this one
         self._closing = threading.Event()
-        self._tray()
+        self.state = ("启动中…", "waiting")           # what the program is doing, and its colour
+        self.older, notice = older_windows(build)
+        self.items: dict[str, QAction] = {}          # the entries of the menu that are on or off
+        self.choices: dict[str, dict[object, QAction]] = {}              # and those of which one is chosen
+        self.window = None                           # with the settings; made when it is opened for the first time
+        self._tray(self.older)
+        usage = "进游戏后自动显示。单击托盘里的菱形图标打开设置，右键可以退出。"
+        if build < OLDEST:
+            self._tell(self.older, notice, 15000)
+        elif notice:                                 # Windows shows four lines, so here the author stands in the title
+            self._tell(ABOUT, f"{notice}\n{usage}", 5000)
+        else:
+            self._tell(f"燕云悬浮窗 {__version__} 已启动", f"{usage}\n作者 {__author__}", 5000)
         self.capture.start()
         threading.Thread(target=self._look_for_newer, name="update", daemon=True).start()
         self._frames, self._checked, self._status = 0, time.monotonic(), ""
@@ -393,61 +451,101 @@ class Program:
         self._clicked = action
         self.tray.showMessage(title, text, self.icons["on"], ms)
 
-    def _tray(self) -> None:
+    def _tray(self, older: str = "") -> None:
         self.tray = QSystemTrayIcon(self.icons["waiting"])
         self.tray.messageClicked.connect(lambda: self._clicked and self._clicked())
+        self.tray.activated.connect(lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self.open_settings())
         menu = QMenu()
         menu.addAction(ABOUT).setEnabled(False)
         self.status_line = menu.addAction("启动中…")
         self.status_line.setEnabled(False)
+        if older:                                    # the message at the start is easily missed, and a game keeps it away
+            menu.addAction(older).setEnabled(False)
         self.newer_item = menu.addAction("")
         self.newer_item.triggered.connect(self._open_page)
         self.newer_item.setVisible(False)
+        settings = menu.addAction("打开设置界面")
+        settings.triggered.connect(self.open_settings)
+        menu.setDefaultAction(settings)
         menu.addSeparator()
 
-        def toggle(label: str, on: bool, action) -> QAction:  # noqa: ANN001
-            item = menu.addAction(label)
+        def toggle(name: str, label: str, on: bool, action) -> QAction:  # noqa: ANN001
+            item = self.items[name] = menu.addAction(label)
             item.setCheckable(True)
             item.setChecked(on)
-            item.toggled.connect(action)
+            item.toggled.connect(lambda on: (action(on), self._show_changes()))
             return item
 
-        def choice(title: str, options, now, action) -> None:  # noqa: ANN001
+        def choice(name: str, title: str, options, now, action) -> None:  # noqa: ANN001
             """One of several."""
             entries = menu.addMenu(title)
             group = QActionGroup(entries)
+            self.choices[name] = {}
             for label, value in options:
-                item = entries.addAction(label)
+                item = self.choices[name][value] = entries.addAction(label)
                 item.setCheckable(True)
                 item.setChecked(value == now)
-                item.triggered.connect(lambda _=False, v=value: action(v))
+                item.triggered.connect(lambda _=False, v=value: (action(v), self._show_changes()))
                 group.addAction(item)
 
-        toggle("显示悬浮窗", True, self._set_visible)
-        toggle("语音", self.voice.enabled, self._set_voice)
-        toggle("口令前的警告音", bool(self.settings.values["tones"]), self._set_tones)
-        toggle("3、2、1 倒数", bool(self.settings.values["countdown"]), self._set_countdown)
+        toggle("shown", "显示悬浮窗", True, self._set_visible)
+        toggle("voice", "语音", bool(self.settings.values["voice"]), self._set_voice)
+        toggle("tones", "口令前的警告音", bool(self.settings.values["tones"]), self._set_tones)
+        toggle("countdown", "3、2、1 倒数", bool(self.settings.values["countdown"]), self._set_countdown)
         menu.addSeparator()
         menu.addAction("显示哪些区（关掉的不再识别，省 CPU）").setEnabled(False)
         for name, what in CLOSABLE:
-            toggle(f"{PANELS[name][2]}（{what}）", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
-        choice("小队血量条", WHOSE, self.settings.values["party"], self._set_party)
+            toggle(name, f"{PANELS[name][2]}（{what}）", name not in self.settings.values["hidden"], lambda on, n=name: self._set_panel(n, on))
+        choice("party", "小队血量条", WHOSE, self.settings.values["party"], self._set_party)
+        choice("server", "服务器", SERVERS, self.settings.values["server"], self._set_server)
+        choice("rate", "识别频率（调低省 CPU，提示会晚一点）", [(f"每秒 {rate} 次" + ("（默认）" if rate == FULL else ""), rate) for rate in RATES], self.rate, self._set_rate)
         menu.addSeparator()
-        self.move_item = toggle("移动位置（拖完再点一次）", False, self._set_moving)
-        choice("大小", [(f"{percent}%", percent) for percent in (70, 85, 100, 125, 150)], round(self.settings.values["scale"] * 100), lambda percent: self._set_scale(percent / 100))
+        self.move_item = toggle("moving", "移动位置（拖完再点一次）", False, self._set_moving)
+        choice("scale", "大小", [(f"{percent}%", percent / 100) for percent in (70, 85, 100, 125, 150)], round(self.settings.values["scale"], 2), self._set_scale)
         menu.addSeparator()
-        toggle("识别整个屏幕（放录像测试用）", bool(self.settings.values["whole_screen"]), self._set_screen)
-        toggle("录屏和截图时隐藏悬浮窗", bool(self.settings.values["hide_in_recordings"]), self._set_private)
+        toggle("screen", "识别整个屏幕（放录像测试用）", bool(self.settings.values["whole_screen"]), self._set_screen)
+        hide = toggle("private", "录屏和截图时隐藏悬浮窗", self.can_hide and bool(self.settings.values["hide_in_recordings"]), self._set_private)
+        if not self.can_hide:
+            hide.setText(hide.text() + "（要 Windows 10 2004 以上）")
+            hide.setEnabled(False)
         menu.addAction("保存刚才的画面（反馈问题用）").triggered.connect(self._save_moment)
         menu.addAction("打开数据文件夹").triggered.connect(lambda: os.startfile(DATA))
-        toggle("启动时查有没有新版", bool(self.settings.values["updates"]), self._set_updates)
+        toggle("updates", "启动时查有没有新版", bool(self.settings.values["updates"]), self._set_updates)
+        menu.addAction("看介绍视频（B 站）").triggered.connect(lambda: os.startfile(VIDEO))
         menu.addSeparator()
         menu.addAction("退出").triggered.connect(self.app.quit)
         self.menu = menu
         self.tray.setContextMenu(menu)
         self.tray.setToolTip(ABOUT)
         self.tray.show()
-        self._tell(f"燕云悬浮窗 {__version__} 已启动", f"进游戏后自动显示。右键托盘里的菱形图标可以设置和退出。\n作者 {__author__}", 5000)
+
+    # ---- the settings window ---------------------------------------------------------------------
+
+    def open_settings(self) -> None:
+        try:
+            if self.window is None:
+                from .board import Board
+                from .ui.settings import SettingsWindow
+
+                self.window = SettingsWindow(Board(self, DATA), ASSETS)
+            self.window.open()
+        except Exception as error:  # noqa: BLE001 - the calls in a fight do not depend on it
+            self.log(f"settings window: {type(error).__name__}: {error}")
+            self.window = None
+            self._tell("设置界面打不开", "右键点这个图标，菜单里也能改。", 8000)
+
+    def _show_changes(self) -> None:
+        if self.window is not None:
+            self.window.refresh()
+
+    def listen(self, phrase: str) -> None:
+        """One of the tones, because the player wants to know what it is like."""
+        if not self.muted:
+            self.voice.listen(phrase)
+
+    def keep_places(self) -> None:
+        self.settings.values["offsets"] = {n: [round(v) for v in p.offset] for n, p in self.panels.items()}
+        self.settings.save()
 
     # ---- menu actions ----------------------------------------------------------------------------
 
@@ -455,7 +553,8 @@ class Program:
         self.visible = on
 
     def _set_voice(self, on: bool) -> None:
-        self.voice.enabled = self.settings.values["voice"] = on
+        self.settings.values["voice"] = on
+        self.voice.enabled = on and not self.muted
         self.settings.save()
 
     def _set_tones(self, on: bool) -> None:
@@ -478,6 +577,20 @@ class Program:
         self.settings.save()
         self._watch()
 
+    def _set_server(self, server: str) -> None:
+        self.settings.values["server"] = server
+        self.settings.save()
+        self.engine.speak(server)
+        self._prepare_voice()                        # a few calls are for its bosses only
+        self.log(f"server: {server}")
+
+    def _set_rate(self, rate: int) -> None:
+        self.rate = self.settings.values["rate"] = rate
+        self.settings.save()
+        self.engine.set_rate(rate)
+        self.capture.set_rate(rate)
+        self.log(f"rate: {rate} a second")
+
     def _open(self) -> set[str]:
         """The areas the player wants to see."""
         closed = {*self.settings.values["hidden"], *(["party"] if self.settings.values["party"] == "off" else [])}
@@ -496,8 +609,7 @@ class Program:
         for panel in self.panels.values():
             panel.set_moving(on)
         if not on:
-            self.settings.values["offsets"] = {n: [round(v) for v in p.offset] for n, p in self.panels.items()}
-            self.settings.save()
+            self.keep_places()
 
     def _set_screen(self, on: bool) -> None:
         self.settings.values["whole_screen"] = on
@@ -525,6 +637,7 @@ class Program:
     def _tell_newer(self) -> None:
         self.newer_item.setText(f"有新版 {self.newer}，点这里打开下载页")
         self.newer_item.setVisible(True)
+        self._show_changes()
         self._tell(f"有新版 {self.newer}", f"点这里打开下载页。现在用的是 {__version__}，以后也可以从托盘菜单最上面打开。", 10000, self._open_page)
 
     # ---- every 33 ms -----------------------------------------------------------------------------
@@ -540,7 +653,7 @@ class Program:
         scene.party = scene.rows(self.settings.values["party"])
         for name, panel in self.panels.items():
             show = self.moving or (self.visible and self._in_view and scene.visible and area is not None and name in shown)
-            if area is not None and not self.moving:
+            if area is not None and not panel.held:      # also while they are being moved: a new size shows at once
                 # a picture of the game's window never shows what lies over it, one of the whole screen does
                 panel.place(area, float(self.settings.values["scale"]), self.capture.mode != "monitor" or panel.unseen)
             elif self.moving and area is None:
@@ -570,13 +683,14 @@ class Program:
             status, icon = "四个区都关了，没有在识别", "waiting"
         elif self.capture.mode == "waiting":
             status, icon = "没找到游戏窗口", "waiting"
-        elif rate < 1:
+        elif rate < min(1, self.rate / 4):
             status, icon = "找到游戏，但没有画面", "off"
         elif not scene.visible:
             status, icon = "有画面，等待战斗界面出现", "waiting"
         else:
             status, icon = f"识别中：每秒 {rate:.0f} 次，每次 {self.engine.busy_ms:.0f} 毫秒", "on"
         self.status_line.setText(status)
+        self.state = (status, icon)
         kind = status.split("：")[0]
         if kind != self._status:
             self._status = kind
@@ -586,6 +700,8 @@ class Program:
 
     def close(self) -> None:
         self._closing.set()
+        if self.window is not None:
+            self.window.close()
         self.timer.stop()
         self.capture.stop()
         with self.engine.lock:
@@ -608,8 +724,10 @@ def main() -> int:
     parser.add_argument("--mute", action="store_true")
     parser.add_argument("--always", action="store_true", help="stay visible even when another window is in front (for testing)")
     parser.add_argument("--seconds", type=float, default=0, help="close by itself after this long (for testing)")
+    parser.add_argument("--build", type=int, default=0, help="behave as on this build of Windows, 19045 for Windows 10 (for testing)")
+    parser.add_argument("--beside", action="store_true", help="start although another copy is running (for testing)")
     options = parser.parse_args()
-    if _already_running():
+    if _already_running() and not options.beside:
         ctypes.WinDLL("user32").MessageBoxW(None, "悬浮窗已经在运行了，看右下角托盘里的菱形图标。", "燕云悬浮窗", 0x40)
         return 0
     app = QApplication(sys.argv[:1])

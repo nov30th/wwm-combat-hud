@@ -552,6 +552,26 @@ def test_what_follows_a_prompt_that_is_easily_missed_does_not_wait_for_it(tmp_pa
     assert left(50) == [("4云", 9)]
 
 
+def test_two_in_a_row_that_nobody_saw(tmp_path):
+    """The second wave of the donkeys of 睡道人 has the same two prompts as the first, and often all of it is read as one."""
+    course = course_of(tmp_path, {
+        "1门": ("门", [], [("2跑", 5, 7, {})], {}),
+        "2跑": ("跑", [], [("3门", 15, 18, {})], {}),
+        "3门": ("门", [], [("4跑", 3, 7, {})], {"brief": True}),
+        "4跑": ("跑", [], [("5阵", 20, 26, {})], {"brief": True}),
+        "5阵": ("阵", [], [("6牢", 14, 16, {})], {}),
+        "6牢": ("牢", [], [], {}),
+    })
+    course.heard("门", 0)
+    course.heard("跑", 6)
+    left = lambda t: [(c.name, round(c.left, 1)) for c in course.coming(t)]  # noqa: E731
+    assert left(10) == [("3门", 11), ("4跑", 14), ("5阵", 34)]
+    assert left(25) == [("4跑", 0), ("5阵", 19), ("6牢", 33)]                # the gate must have been there
+    assert left(32) == [("5阵", 12), ("6牢", 26)]                            # and the herd as well
+    course.heard("阵", 49.5)
+    assert left(50) == [("6牢", 13.5)]
+
+
 def test_a_brief_prompt_that_was_seen_sets_the_clock(tmp_path):
     course = course_of(tmp_path, UNSEEN)
     course.heard("火", 0)

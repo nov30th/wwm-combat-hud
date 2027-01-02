@@ -62,6 +62,7 @@ class Stage:
     then: Stage | None = None     # what comes after that; its own times count from the end of this one
     art: str = ""                 # one of the player's own arts is wanted for it: its tile lights up
     deadly: bool = False          # the gravest tone, also where its tip does not say that it kills
+    sealed: bool = False          # lasts as long as the player's skills are locked, however long that is
 
     @classmethod
     def of(cls, entry: dict | None) -> Stage | None:
@@ -92,6 +93,8 @@ class Meaning:
     art: str = ""        # one of the player's own arts is wanted for it: its tile lights up
     fight: str = ""      # the boss, where more than his prompts has to be watched
     known: str = ""      # which of the known prompts it is: its words, behind the title where they alone say too little
+    done: Stage | None = None    # what comes when the group has solved a task: the game takes the prompt away before its line is full
+    least: float = 0.0   # no group solves it in less; gone sooner it was ended by something else
 
 
 def _alike(a: str, b: str) -> float:
@@ -186,16 +189,18 @@ class PromptBook:
         for entry in self.known.values():
             for e in (entry, *entry.get("titles", {}).values(), {**entry, **entry.get("healer", {})}):
                 out.append(e.get("say", e["call"]))
-                while e := e.get("then"):
-                    out.append(e.get("say", ""))
+                for e in (e.get("then"), e.get("done")):
+                    while e:
+                        out.append(e.get("say", ""))
+                        e = e.get("then")
         return [p for p in dict.fromkeys(out) if p]
 
     def levels(self) -> dict[str, str]:
         """How bad it is not to follow a call, for the tone before it. Where prompts share their words the worst one counts."""
         order, out = ("notice", "danger", "deadly"), {}
         for entry in self.known.values():
-            for e in (entry, *entry.get("titles", {}).values(), {**entry, **entry.get("healer", {})}):
-                first = True
+            for e in (entry, *entry.get("titles", {}).values(), {**entry, **entry.get("healer", {})}, entry.get("done"), entry.get("healer", {}).get("done")):
+                first = e is not None and "after" not in e
                 while e:
                     said = e.get("say", e["call"] if first else "")
                     level = "deadly" if e.get("deadly") or re.search("团灭|即死|全灭|秒杀", e.get("tip", "")) else "danger" if e["kind"] in ("parry", "dodge", "jump") else "notice"
@@ -261,6 +266,7 @@ class PromptBook:
                 entry.get("early", 0.0), entry.get("comes"), entry.get("count", True), entry.get("beep", False), entry.get("wide", 0), entry.get("look", False),
                 entry.get("dice", 0), entry.get("own", False), entry.get("throw", 0.0), entry.get("beads", 0.0), sure, not sure,
                 entry.get("art", ""), entry.get("fight", ""), key,
+                Stage.of({k: v for k, v in entry.get("done", {}).items() if k != "least"}), entry.get("done", {}).get("least", 0.0),
             )
         clean_title = title.strip("·. ")
         doubt = score < 0.9 or any(_alike(_plain(text), k) >= 0.5 for k in self.plain)

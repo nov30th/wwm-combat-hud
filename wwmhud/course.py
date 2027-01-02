@@ -213,8 +213,19 @@ class Course:
     def _alive(self, place: tuple[Script, int], t: float) -> bool:
         """The script is lost when the next attack does not come."""
         script, at = place
-        ends = [self._when(w, t)[1] + (max((v.after[1] for v in script[w.to].ways), default=0.0) if script[w.to].brief else 0.0) for w in script[at].ways]
+        ends = [self._when(w, t)[1] + self._unseen(script, w.to) for w in script[at].ways]
         return bool(ends) and t <= max(ends) + LATE
+
+    @staticmethod
+    def _unseen(script: Script, i: int) -> float:
+        """How long it may take until something is seen again, when the prompt of this one is missed."""
+        more = 0.0
+        for _ in script:
+            if not script[i].brief or not script[i].ways:
+                break
+            longest = max(script[i].ways, key=lambda w: w.after[1])
+            more, i = more + longest.after[1], longest.to
+        return more
 
     def pause(self, passed: float) -> None:
         """The boss is out of breath. Most attacks come as if he was not, some even while he is, and some so much later."""
@@ -275,13 +286,14 @@ class Course:
         if self._away is not None and all(self._away[0] <= a and b <= self._away[1] for a, b in when.values()):
             return []                        # it came while nobody looked
         ways = [w for w in ways if t <= when[w][1] + NOT_IT] or [max(ways, key=lambda w: when[w][1])]          # it was not that one
-        been = {at}
-        if len(ways) == 1 and script[ways[0].to].brief and script[ways[0].to].ways and t > self.since + ways[0].after[1]:      # nobody saw it
+        been, late = {at}, self.since + ways[0].after[1]
+        while len(ways) == 1 and script[ways[0].to].brief and script[ways[0].to].ways and t > late:          # nobody saw it
             (least, most), at = when[ways[0]], ways[0].to
             been.add(at)
             ways = self._ways(script[at])
             when = {w: (least + w.after[0], most + w.after[1]) for w in ways}
             ways = [w for w in ways if t <= when[w][1] + NOT_IT] or [max(ways, key=lambda w: when[w][1])]
+            late = when[ways[0]][1]
         out = [[(script[w.to], max(when[w][0], t), w.after[0]) for w in sorted(ways, key=lambda w: when[w][0])]]      # overdue: any moment
         while len(ways) == 1 and ways[0].to not in been:
             # what follows one that may have come unseen does not wait for it

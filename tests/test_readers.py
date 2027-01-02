@@ -197,15 +197,30 @@ def test_boss_prompt(reader):
 
 
 @pytest.mark.parametrize("name", ["prompt_gold", "prompt_red", "prompt_burning"])
-def test_prompts_also_stand_lower_where_the_boss_has_a_second_bar(name):
+@pytest.mark.parametrize("drop", [160, 200])
+def test_prompts_also_stand_lower_where_the_boss_has_more_to_show(name, drop):
+    """200 under a second bar of the boss, 160 under the number of barrels in the fight with 容鸢."""
     usual = frame(name)
     lower = np.zeros((520, *usual.shape[1:]), np.uint8)
-    lower[200:] = usual
+    lower[drop : drop + len(usual)] = usual
     assets = Path(__file__).resolve().parent.parent / "assets"
     a, b = (HudReader(assets).prompt.read(f) for f in (usual, lower))
     assert (a.colour, a.burning) == (b.colour, b.burning) and a.reach == pytest.approx(b.reach, abs=0.01)
-    assert b.low and not a.low
+    assert (a.low, b.low) == (0, drop)
+    whole = HudReader(assets).read({"prompt": lower}, 0.0)           # all that is looked for around it follows it down
+    assert whole.prompt is not None and whole.prompt.low == drop and not whole.marked
     assert np.array_equal(a.line_image, b.line_image) and np.array_equal(a.title_image[-60:], b.title_image[-60:])
+
+
+def test_a_prompt_that_sways_with_the_camera_keeps_its_height():
+    """Two of the three places are so near to each other that it may be seen from both."""
+    reader, usual = HudReader(Path(__file__).resolve().parent.parent / "assets").prompt, frame("prompt_gold")
+    seen = []
+    for drop in (160, 166, 174, 182, 185, 178, 168, 158, 150):
+        lower = np.zeros((520, *usual.shape[1:]), np.uint8)
+        lower[drop : drop + len(usual)] = usual
+        seen.append(reader.read(lower).low)
+    assert set(seen) == {160}
 
 
 def test_the_hud_follows_the_width_on_taller_screens():

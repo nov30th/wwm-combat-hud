@@ -60,7 +60,7 @@ class HudReader:
         if "prompt" in regions:
             out.prompt, out.prompt_read = self.prompt.read(regions["prompt"]), True
             if out.prompt is not None:
-                small, down = cv2.resize(regions["prompt"], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), 100 * out.prompt.low
+                small, down = cv2.resize(regions["prompt"], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), out.prompt.low // 2
                 out.marked = self.field.markers(small, 40, 10 + down, 480, 145 + down) > 0
         if "boss" in regions:
             out.boss, out.boss_read = self.boss.read(regions["boss"]), True

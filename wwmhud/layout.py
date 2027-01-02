@@ -90,7 +90,7 @@ BUFF_HALF_PITCH = 34.35
 BUFF_PIVOT_Y = 137.0
 
 # Prompt line inside PROMPT. Where a boss has a bar of its own under the health bar, prompts stand 200 px lower.
-LINE_CX, LINE_Y = 519, (140, 340)
+LINE_CX, LINE_Y = 519, (140, 340, 300)   # as usual, under a second bar of the boss, and under the number of barrels of 容鸢
 LINE_HALF = 430
 
 # Party rows inside PARTY.

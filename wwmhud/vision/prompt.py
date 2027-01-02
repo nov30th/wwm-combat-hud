@@ -28,7 +28,7 @@ class PromptReading:
     burning: bool            # white-hot: the attack is going on
     line_image: np.ndarray   # the instruction
     title_image: np.ndarray
-    low: bool = False        # it stands lower, under a bar of the boss's own
+    low: int = 0             # so much lower than usual it stands, under something of the boss's own
 
 
 class PromptReader:
@@ -36,16 +36,17 @@ class PromptReader:
         self.ornament = ornament.astype(np.uint8)
         self.half = ornament.shape[0] // 2
         self._last: tuple[int, int] | None = None
+        self._line = LINE_Y[0]               # the one of its places where it was found
         self._misses = 0
         self.wide = False                    # the titles of the global client are twice as long
 
     def _centre(self, frame: np.ndarray) -> tuple[int, int] | None:
-        # while a prompt is up only its own place is looked at
-        for line_y in sorted(LINE_Y, key=lambda y: abs(y - self._last[1])) [:1] if self._last else LINE_Y:
-            found = self._at(frame, line_y)
-            if found is not None:
-                self._last, self._misses = found, 0
-                return found
+        # while a prompt is up only its own place is looked at; two of them are so near that it may be seen from both
+        found = {y: at for y in ((self._line,) if self._last else LINE_Y) if (at := self._at(frame, y)) is not None}
+        if found:
+            self._line = min(found, key=lambda y: abs(found[y][1] - y))
+            self._last, self._misses = found[self._line], 0
+            return self._last
         self._misses += 1
         if self._misses > 6:
             self._last = None
@@ -111,5 +112,5 @@ class PromptReader:
             burning=bool(burning),
             line_image=frame[cy + 70 : cy + 140, max(0, cx - 470) : cx + 471].copy(),
             title_image=frame[cy - 106 : cy - 24, max(0, cx - side) : cx + side + 1].copy(),
-            low=cy > sum(LINE_Y) / 2,
+            low=self._line - LINE_Y[0],
         )

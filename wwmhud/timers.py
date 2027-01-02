@@ -288,7 +288,10 @@ class Banner:
         self.last_seen = t
         # a bright tip is not yet the attack while the line still grows
         growing = len(self.points) >= 3 and t - self.points[-1][0] < 0.5 and self.points[-1][1] - 0.004 <= r.reach < 0.93
-        if r.burning and not (growing and self.burning_since is None):
+        # nor is a flash, snow or fire behind the line of a known prompt, long before it can be full
+        left = self.full_at - t if self.remembered is not None and self.full_at is not None else 0.0
+        too_soon = left > 2 and self.remembered > 40 or left > 1 and r.reach < 0.93 and len(self.points) >= 3
+        if r.burning and not ((growing or too_soon) and self.burning_since is None):
             if self.burning_since is None:
                 self.burning_since = t
                 self.full_at = min(self.full_at, t) if self.full_at and self.full_at > t - 1 else t

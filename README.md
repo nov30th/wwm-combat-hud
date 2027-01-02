@@ -1,10 +1,10 @@
-<p align="center"><img alt="燕云战斗悬浮窗 0.5.0 · 个人自用 · 作者 HOHO``" src="docs/images/hero.webp" width="100%"></p>
+<p align="center"><img alt="燕云战斗悬浮窗 0.5.2 · 个人自用 · 作者 HOHO``" src="docs/images/hero.webp" width="100%"></p>
 
 <h1 align="center">燕云战斗悬浮窗</h1>
 
 <p align="center"><b>技能、队友、首领出招，全搬到你眼前。三、二、一，听着按。</b><br>
 所有流派都能用，扇伞治疗（霖霖）的提示最全。<br>
-个人自用 · 0.5.0 · 作者 HOHO``</p>
+个人自用 · 0.5.2 · 作者 HOHO``</p>
 
 <p align="center"><a href="https://www.bilibili.com/video/BV1Q824z8ETV"><b>▶ 看介绍视频</b></a>（B 站，2 分 20 秒）　如果好用请点赞</p>
 
@@ -45,7 +45,7 @@
 - **几选一**：首领随机挑一招的地方，几种都写出来，前面带「或」。
 - **等你们**：送货、破盾要做完才有下一招，倒计时也停下来等。
 
-五人本和十人本的 14 个首领都有，其中虎孟极、河伯只有开头几招；爬塔的四个还没有。
+收录的 18 个首领都有，其中虎孟极、河伯只有开头几招。
 
 <img alt="右边三条是程序写的后面三招；中间那条发光的路是特效，表示招式越来越近" src="docs/images/next.webp" width="100%">
 

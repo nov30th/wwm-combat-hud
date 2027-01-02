@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QTransform
 
-from ..layout import LINE_HALF, LINE_Y
+from ..layout import LINE_HALF
 from ..course import Coming
 from ..tracker import Alert, Cell, Chip, Row, Scene
 
@@ -374,8 +374,7 @@ def alert(p: QPainter, s: Scene, width: float = ALERT[2], grow: float = 1.0, ove
         half = (CALL if a is not None else small[2] + 60) / 2 * grow
         if hide:                                        # letters of the instruction are 48 apart, those of the title 88
             half, end = max(LINE_HALF + 10, half, min(24 * words.line + 16, 540)), max(SOLID, end)
-        lower = LINE_Y[1] - LINE_Y[0] if s.low else 0
-        image = _glass(s.ground, first + lower, width, half, end - first, 44 * words.title + 4 if hide else 0, 1.0 if hide else 0.75)
+        image = _glass(s.ground, first + s.low, width, half, end - first, 44 * words.title + 4 if hide else 0, 1.0 if hide else 0.75)
         p.drawImage(QRectF(0, first, image.width() * 4, image.height() * 4), image)
     p.save()
     p.translate(width / 2, shift)

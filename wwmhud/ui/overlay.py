@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..capture import Rect
-from ..layout import LINE_Y, REF_H, REF_W
+from ..layout import REF_H, REF_W
 from ..tracker import Scene
 from . import paint
 
@@ -23,7 +23,6 @@ PANELS: dict[str, tuple[tuple[int, int, int, int], Callable[[QPainter, Scene], N
 }
 
 
-LOWER = LINE_Y[1] - LINE_Y[0]
 UNDER = 284             # puts a call right under the game's words instead of over them
 NEAR = 40               # dropped this close to its usual place, the call goes back there
 
@@ -100,7 +99,7 @@ class Panel(QWidget):
         _, top, width, height = self.rect4k
         self.over = may_cover and max(map(abs, self.offset)) < NEAR
         self.grow, self.room = scale, max(width, paint.CALL * scale + 160)
-        drop = (LOWER if self.scene is not None and self.scene.low else 0) + (0 if may_cover else UNDER)
+        drop = (self.scene.low if self.scene is not None else 0) + (0 if may_cover else UNDER)
         self.unit = self.factor = unit
         left = x + w / 2 + (self.offset[0] - self.room / 2) * unit
         self._go(round(left), round(y + (top + self.offset[1] + drop) * unit), round(self.room * unit), round(height * max(1.0, scale) * unit))

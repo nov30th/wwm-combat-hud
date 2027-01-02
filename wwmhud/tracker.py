@@ -68,6 +68,8 @@ SAME_FIGHT = 90.0
 LAMP_ROOM, LAMP_LOW, LAMP_OUT = 0.85, 0.5, 0.25
 LAMP_AGAIN = 25.0                                # so often the player is sent: the 20 s and the way there
 LIGHTING = 12.0                                  # so long after the dark everybody is bringing light anyway
+SOLVED = 0.6                                     # a prompt that was gone for so long was not only covered by something
+LOCKED = 70.0                                    # and nobody stays without his skills for longer
 # A golden shield over the health of a boss, how long it stands, and what to do. Whoever brings 听梅点雪 down too fast gets it
 # while 五音正律 still runs: then the game never shows its own prompt, and two groups died without knowing of what.
 SHIELDS = {"听梅点雪": (45.0, "弹琴破盾", "三人去场边弹古琴，其他人打盾；数到零就团灭")}
@@ -173,7 +175,7 @@ class Scene:
     stamina: float | None = None
     exhausted_for: float | None = None
     held_since: float = -1e9            # last weapon swap
-    low: bool = False                   # the game's prompts stand lower than usual, so ours do as well
+    low: int = 0                        # the game's prompts stand so much lower than usual, so ours do as well
     words: Words | None = None
     ground: np.ndarray | None = None    # a tiny picture of what is behind those words
     coming: list[Coming] = field(default_factory=list)          # what the boss does after that, nearest first
@@ -255,6 +257,7 @@ class Tracker:
         self._lamps: deque[float | None] = deque(maxlen=3)
         self._lamp_out = False                              # it was said that it is nearly out
         self._dark = -1e9                                   # when it did not burn yet, the last time
+        self._back: float | None = None                     # since when the skills are there again
         self._fight, self._fight_seen = "", -1e9            # the boss whose prompt was seen last, when it is one of those
         self._shield_since: float | None = None
         self._shield_seen, self._shield_told = 0, False
@@ -266,7 +269,7 @@ class Tracker:
         self.buffs_seen_at = -1e9
         self._no_buffs_since: float | None = None
         self.banners = BannerTracker()
-        self.low = False
+        self.low = 0
         # wind-ups measured on recordings; the live line still corrects them within half a second
         self.banners.memory.update(self.book.windups())
         self.meanings: dict[int, Meaning] = {}
@@ -724,11 +727,19 @@ class Tracker:
             if joined is None:
                 return False
             if joined.id in self.meanings and self.meanings[joined.id].sure:
+                if self.meanings[joined.id].done is not None and self._landed.get(joined.id) is self.meanings[joined.id].done:
+                    del self._landed[joined.id]      # it was only covered, the task goes on
+                    self.follow = None
                 if self.meanings[joined.id].then is not None and joined.id not in self._landed:
                     self._staged = joined            # it had been given up when it seemed to be gone
                 return False
             banner = joined                          # the first half never got its words
             banner.title, banner.text, banner.key = title.strip("·. "), meaning.text, meaning.key
+        p = self.banners.gone
+        if p is not None and p is not banner and p.key and p.key == meaning.key and p.id in self._landed and banner.started - p.last_seen < 8 and banner.points and banner.points[0][1] > 0.05:
+            # in sight again while its line runs back: the attack is over, there is nothing more to call
+            self.meanings[banner.id], self._landed[banner.id], self._called[banner.id] = meaning, self._landed[p.id], meaning.say
+            return True
         self.banners.recall(banner)
         self.meanings[banner.id], banner.early = meaning, meaning.early
         if self._staged is banner:
@@ -756,7 +767,11 @@ class Tracker:
                 self._landed[b.id] = stage
             elif not on_screen and (b.full_at is None or t > b.hit_at + 1 or b.last_seen < b.hit_at - 0.7):
                 self._staged = None                  # broken off
+        self._solved(t)
         f = self.follow
+        if f is not None and f.stage.sealed:
+            self._locked_up(f, t)
+            return
         if f is not None and f.due is not None and f.stage.then is not None and t >= f.due:
             f = self.follow = Follow(f.stage.then, f.banner, f.due)
             self._landed[f.banner.id] = f.stage
@@ -765,6 +780,36 @@ class Tracker:
             over = t > f.due + 0.3 if f.due is not None else f.banner is not self.banners.current
             if over or self._broken_off(f, t) or not self._fighting(t):
                 self.follow = None
+
+    def _solved(self, t: float) -> None:
+        """A task of the group ends before its line is full: the prompt just goes away, and something follows at once."""
+        if t - max(self.hud_seen, self.boss_seen) > 0.4:
+            return                                   # everything is gone: a death, a film or a menu
+        b = self.banners.gone
+        meaning = self.meanings.get(b.id) if b is not None and b.id not in self._landed else None
+        if meaning is None or meaning.done is None or not SOLVED <= t - b.last_seen < meaning.done.after or self.banners.current is not None:
+            return
+        early = b.full_at is None or b.last_seen < b.hit_at - 0.7
+        if early and b.last_seen - (b.begun or b.started) >= meaning.least and self.boss_health > 0.02 and self._fighting(t):
+            self.follow = Follow(meaning.done, b, b.last_seen)
+            self._landed[b.id] = meaning.done
+            self._tell(meaning.done, b, t)
+
+    def _locked_up(self, f: Follow, t: float) -> None:
+        """Nobody can use a skill, until he has found the way out. That takes some players twice as long as others."""
+        if self._grouped(t) and not self._all_down():
+            self.prompt_seen = t                     # the bar of the boss is often not to be read in the fog, the list of players is
+        if t - self.hud_seen > 0.3:
+            self._back = None                        # the grey flash of a death looks like skills for a moment
+        elif self._back is None:
+            self._back = t
+        out = t - f.since > 3 and self._back is not None and t - self._back >= 0.5
+        if out and f.stage.then is not None and self._fighting(t):
+            self.follow = Follow(f.stage.then, f.banner, t)
+            self._landed[f.banner.id] = f.stage.then
+            self._tell(f.stage.then, f.banner, t)
+        elif out or t - f.since > LOCKED or not self._fighting(t):
+            self.follow = None
 
     def _struck(self, b: Banner, t: float) -> bool:
         """Its attack is over although the game still shows it, and nothing comes after it."""

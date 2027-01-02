@@ -40,7 +40,7 @@ def shots():
     return regions
 
 
-def over_the_words(program, size, scale=1.0, low=False, letters=15, **scene):
+def over_the_words(program, size, scale=1.0, low=0, letters=15, **scene):
     """How dense the overlay is (0 to 255) where the game writes its prompt, and right above and below that."""
     from PySide6.QtGui import QImage
 
@@ -59,7 +59,7 @@ def over_the_words(program, size, scale=1.0, low=False, letters=15, **scene):
     part = drawn[: size[1] - y, x - panel.x() :][:, : size[0] - x]
     screen[y : y + part.shape[0], x : x + part.shape[1]] = part
     left, top, width, _ = PROMPT.on(*size)
-    unit, line = width / PROMPT.w, LINE_Y[low]
+    unit, line = width / PROMPT.w, LINE_Y[0] + low
 
     def box(x0, x1, y0, y1):
         return screen[round(top + (line + y0) * unit) : round(top + (line + y1) * unit), round(left + (LINE_CX + x0) * unit) : round(left + (LINE_CX + x1) * unit)]
@@ -79,7 +79,7 @@ def known(letters=15, **more):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_a_known_prompt_is_hidden_and_the_view_below_stays_free(program, size):
-    for low in (False, True):
+    for low in (0, 160, 200):
         for letters in (6, 15, 20):
             words, above, below = over_the_words(program, size, low=low, letters=letters, **known(letters), side=["点名：3号"])
             assert min(w.min() for w in words) >= 250, (low, letters)

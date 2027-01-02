@@ -18,17 +18,20 @@ LETTERS = np.zeros((70, 940, 3), np.uint8)
 LETTERS[20:50, 200:700:7] = 255
 
 
-def fight(monkeypatch, healer, light, prompts=(), seconds=90, step=0.1, shield=lambda t: False):
+def fight(monkeypatch, healer, light, prompts=(), seconds=90, step=0.1, shield=lambda t: False, skills=lambda t: True, gone=(), bar=lambda t: True, hidden=lambda t: False, fire=lambda t: False, party=None):
     """Runs a fight and returns what was said and every call that was shown, with the seconds. `light` is the lamp at a second,
-    `prompts` are (second, title, text, seconds until the line is full)."""
+    `prompts` are (second, title, text, seconds until the line is full); `skills` says when the game shows them, `gone` when all prompts go, `bar` when the
+    bar of the boss is there, `hidden` when something lies over the prompt and `fire` when its line looks as if it was burning."""
     monkeypatch.setattr(Tracker, "_healer", property(lambda self: healer))
     tracker, shown = Tracker(ASSETS), []
     for i in range(int(seconds / step)):
         t = 100 + i * step
-        banner = next(((t - 100 - a, *p) for a, *p in prompts if 0 <= t - 100 - a < p[2] + 1), None)
-        reading = None if banner is None else PromptReading("gold", min(1.0, banner[0] / banner[3]) if banner[0] < banner[3] else 1 - (banner[0] - banner[3]) / 7, banner[0] >= banner[3], LETTERS, LETTERS)
+        banner = next(((t - 100 - a, *p) for a, *p in prompts if 0 <= t - 100 - a < p[2] + 1), None) if not any(x <= t - 100 for x in gone) and not hidden(t - 100) else None
+        if skills(t - 100):
+            tracker.hud_seen = t
+        reading = None if banner is None else PromptReading("gold", min(1.0, banner[0] / banner[3]) if banner[0] < banner[3] else 1 - (banner[0] - banner[3]) / 7, banner[0] >= banner[3] or fire(t - 100), LETTERS, LETTERS)
         lamp = light(t - 100)
-        r = HudReading(t, prompt=reading, prompt_read=True, boss=BossReading(None if shield(t - 100) else 0.9, 0.9, False), boss_read=True, lamp=lamp, lamp_read=True)
+        r = HudReading(t, prompt=reading, prompt_read=True, boss=BossReading(None if shield(t - 100) else 0.9, 0.9, False) if bar(t - 100) else None, boss_read=True, party=party, lamp=lamp, lamp_read=True)
         fresh = tracker.update(r)
         if fresh is not None:
             tracker.set_text(fresh, banner[1], banner[2], 1.0, t)
@@ -85,6 +88,69 @@ def test_the_shield_is_counted_and_what_hides_behind_another_prompt_is_told(monk
     assert "弹琴破盾" in [s for _, s in hidden[0]] and "躲开光柱" in [s for _, s in hidden[0]] and "快打" in [s for _, s in hidden[0]]
     told = fight(monkeypatch, False, lambda t: None, [(0, *SONG, 2.9), (14, "古琴三奏", "弹奏古琴快速击破护盾！", 4.8)], seconds=70, shield=lambda t: t > 15)
     assert "弹琴破盾" not in [s for _, s in told[0]] and "快打" in [s for _, s in told[0]]
+
+
+def test_when_the_bell_is_rung_the_group_is_hit_at_once(monkeypatch):
+    """The prompt goes away long before its line is full, and not two seconds later everybody loses a third."""
+    task = [(0, *SONG, 2.9), (20, "五音正律", "攻击音符球使其转为正确之音", 40.4)]
+    said, shown = fight(monkeypatch, True, lambda t: None, task, seconds=60, gone=(45.0,))
+    at = next(t for t, s in said if s == "马上抬血" and t > 20)
+    assert 45.4 <= at <= 46.0 and "钟敲对了 马上抬血" in [c for _, c, _ in shown] and "全队抬血" in [c for _, c, _ in shown]
+    assert "钟敲对了 马上掉血" in [c for _, c, _ in fight(monkeypatch, False, lambda t: None, task, seconds=60, gone=(45.0,))[1]]
+    for end in (28.0, 61.2):                         # ended by something else, and not rung at all
+        assert not [c for _, c, _ in fight(monkeypatch, True, lambda t: None, task, seconds=75, gone=(end,))[1] if "敲对" in c]
+
+
+def test_in_the_fog_the_way_out_is_told_until_the_skills_are_back(monkeypatch):
+    """Some are out after twenty seconds and some after forty. Who is still in it can neither heal nor feed the lamp."""
+    for healer, then, call in ((True, "马上抬血", "出来了 抬全队"), (False, "快打树", "出来了 先打枯树")):
+        said, shown = fight(monkeypatch, healer, lambda t: 0.4, [(0, *WOLVES, 1.0), (20, "青蒿祭仪", "跟随萤火指引，击杀青蒿破除祭仪", 1.0)], seconds=80, skills=lambda t: not 20.5 < t < 57)
+        assert [s for t, s in said if 19.5 < t < 56.9] == ["跟着绿光走"], said
+        out = next(t for t, c, _ in shown if c == call)
+        assert 57.4 <= out <= 57.8 and next(t for t, s in said if s == then and t > 50) == pytest.approx(out, abs=0.2)
+
+
+BELL = [(0, *SONG, 2.9), (20, "五音正律", "攻击音符球使其转为正确之音", 40.4)]
+FOG = [(0, *WOLVES, 1.0), (20, "青蒿祭仪", "跟随萤火指引，击杀青蒿破除祭仪", 1.0)]
+
+
+def test_a_death_or_a_menu_is_not_the_bell(monkeypatch):
+    """It takes the prompt away as well, but together with everything else."""
+    away = lambda t: 40 < t < 44  # noqa: E731
+    _, shown = fight(monkeypatch, True, lambda t: None, BELL, seconds=52, skills=lambda t: not away(t), bar=lambda t: not away(t), hidden=away)
+    assert not [c for _, c, _ in shown if "敲对" in c]
+
+
+def test_fire_over_the_line_of_a_long_task_does_not_end_it(monkeypatch):
+    """A great skill was called for twenty seconds too early in four bells of ten."""
+    said, _ = fight(monkeypatch, False, lambda t: None, BELL, seconds=66, fire=lambda t: 25 < t < 26.5 or 39 < t < 40)
+    assert [round(t) for t, s in said if s == "没敲响就开大"] == [60]
+
+
+def test_a_task_that_was_only_covered_for_a_moment_goes_on(monkeypatch):
+    said, shown = fight(monkeypatch, True, lambda t: None, BELL, seconds=64, hidden=lambda t: 40 < t < 41.3, gone=(52.0,))
+    assert [t for t, s in said if s == "马上抬血" and t > 51] and any(c.startswith("打球") and t > 41 for t, c, _ in shown)
+
+
+def test_one_picture_with_skills_does_not_lead_out_of_the_fog(monkeypatch):
+    """The screen turns grey when somebody falls, and that looks like a row of skills for a moment."""
+    said, _ = fight(monkeypatch, True, lambda t: 0.9, FOG, seconds=70, skills=lambda t: not 20.5 < t < 57 or 30 < t < 30.25)
+    assert [t for t, s in said if s == "马上抬血"] == [pytest.approx(57.6, abs=0.2)]
+
+
+def test_the_way_out_of_the_fog_does_not_need_the_bar_of_the_boss(monkeypatch):
+    from wwmhud.vision.party import MemberReading
+
+    group = [MemberReading(1.0, False, False, np.full((20, 90, 3), 20 * k, np.uint8), role="damage", me=k == 0) for k in range(10)]
+    said, shown = fight(monkeypatch, True, lambda t: 0.9, FOG, seconds=70, skills=lambda t: not 20.5 < t < 57, bar=lambda t: not 20.5 < t < 57, party=group)
+    assert [t for t, s in said if s == "马上抬血"] == [pytest.approx(57.6, abs=0.2)] and any(c == "跟绿光 看米数" for _, c, _ in shown)
+
+
+def test_a_prompt_in_sight_again_when_its_attack_is_over_is_not_called_again(monkeypatch):
+    """The lines of hints in the fight with 容鸢 cover the long prompt of the burning sea again and again."""
+    sea = [(0, "火海", "搬开连爆炸药桶！", 5.0)]
+    said, _ = fight(monkeypatch, True, lambda t: None, sea, seconds=14, hidden=lambda t: 5.2 < t < 5.7)
+    assert [s for _, s in said].count("搬炸药桶") == 1
 
 
 def test_who_is_marked_is_told_to_roar_just_before_the_blades(monkeypatch):
